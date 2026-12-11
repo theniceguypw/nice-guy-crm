@@ -145,6 +145,25 @@ When you're happy, delete the test customer (open the customer, **Delete custome
 
 ---
 
+## Part 6: December 2026 upgrade (Today, Import, Commercial photos)
+
+Do this once, before the new version goes live.
+
+1. In Supabase, open **SQL Editor**, then **+ New query**.
+2. Open `supabase-upgrade-2026-12.sql`, copy everything, paste it in, and click **Run**. You should see "Success. No rows returned." It is safe to run again.
+3. Open the app and reload it. The home screen now has two tiles, **Today** and **Commercial photos**, and an **Import** button next to **+ Add**.
+
+What the new parts do:
+
+- **Today:** follow-ups that are overdue or due today, from both Residential and Commercial. **Call** dials, **Done** checks it off, **Tomorrow** moves it a day (and moves the Outlook event when Outlook is connected on that device). Tap a name to open the customer.
+- **Import:** pick an Excel or CSV file, tick the sheets to bring in, and match each column to a field. Rows with no phone, email or address are skipped, and so are leads already in the CRM. Each lead gets a note saying which file and sheet it came from.
+- **Commercial photos:** one button per vendor, and **+ Add new vendor**. Inside a vendor:
+  - **Set dates** picks each location's cleaning day for the month. Saving puts each day on your Outlook calendar as an orange all-day event.
+  - **Email schedule** opens an email to the vendor with the month's dates, ready for you to send.
+  - **Email photos** opens an email to the vendor for that location. Attach the Timestamp Camera photos and send it, then tap **Photos sent**.
+
+---
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -156,6 +175,7 @@ When you're happy, delete the test customer (open the customer, **Delete custome
 | Outlook sign-in page says "redirect URI mismatch" | The Redirect URI in Azure (Authentication) does not exactly match your GitHub Pages address. Fix it there, including the trailing `/`. |
 | Outlook error 403 | `Calendars.ReadWrite` was not added in step 2.3, or a work account needs admin consent. |
 | Changes to the app are not showing on your phone | Close the app fully and reopen it. If it still looks old, clear the site data in Safari settings, or delete and re-add the home-screen icon. |
+| Commercial photos says the tables aren't in the database | Run `supabase-upgrade-2026-12.sql` (Part 6), then reload the app. |
 | Supabase says the project is paused | Free projects can pause after a period of no use. Open the project in supabase.com and click **Restore**. |
 
 ---

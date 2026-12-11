@@ -13,6 +13,9 @@
   const STAGE_LABEL = Object.fromEntries(STAGES);
   const SEGMENT_LABEL = { residential: "Residential", commercial: "Commercial" };
   const GRAPH_SCOPES = ["Calendars.ReadWrite"];
+  const OUTLOOK_COMMERCIAL_CATEGORY = "Orange category"; // commercial jobs show orange in Outlook
+  const SIGNATURE = "Juan";
+  const XLSX_URL = "https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js";
 
   const state = {
     user: null,
@@ -21,6 +24,11 @@
     search: "",
     customers: [],
     currentId: null,
+    screen: "home",
+    vendorId: null,
+    photoMonth: null, // "YYYY-MM" shown on a vendor's screen
+    todayItems: [],
+    vendorData: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -44,6 +52,32 @@
   function localIso(d) {
     const p = (n) => String(n).padStart(2, "0");
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:00`;
+  }
+
+  // ---------- Dates (local, as YYYY-MM-DD) ----------
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const ymd = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  function parseYmd(s) {
+    const [y, m, d] = s.split("-").map(Number);
+    return new Date(y, m - 1, d);
+  }
+  const todayYmd = () => ymd(new Date());
+  const fmtDay = (s) => parseYmd(s).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+  const monthLabel = (ym) => parseYmd(ym + "-01").toLocaleDateString([], { month: "long", year: "numeric" });
+  function monthRange(ym) {
+    const start = parseYmd(ym + "-01");
+    return [ymd(start), ymd(new Date(start.getFullYear(), start.getMonth() + 1, 0))];
+  }
+  function shiftMonth(ym, n) {
+    const d = parseYmd(ym + "-01");
+    d.setMonth(d.getMonth() + n);
+    return ymd(d).slice(0, 7);
+  }
+  function startOfDay(offsetDays = 0) {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() + offsetDays);
+    return d;
   }
 
   function fmt(iso) {
@@ -122,6 +156,31 @@
     if (!res.ok && res.status !== 404) throw new Error(`Outlook returned ${res.status}`);
   }
 
+  // All-day event for a cleaning day, colored with the commercial category.
+  async function createOutlookAllDayEvent({ subject, date, body }) {
+    const token = await getGraphToken();
+    const start = parseYmd(date);
+    const end = new Date(start);
+    end.setDate(end.getDate() + 1);
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const res = await fetch("https://graph.microsoft.com/v1.0/me/events", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        subject,
+        body: { contentType: "text", content: body },
+        isAllDay: true,
+        start: { dateTime: `${ymd(start)}T00:00:00`, timeZone },
+        end: { dateTime: `${ymd(end)}T00:00:00`, timeZone },
+        showAs: "free",
+        isReminderOn: false,
+        categories: [OUTLOOK_COMMERCIAL_CATEGORY],
+      }),
+    });
+    if (!res.ok) throw new Error(`Outlook returned ${res.status}: ${await res.text()}`);
+    return (await res.json()).id;
+  }
+
   async function refreshOutlookButton() {
     const btn = $("outlook-btn");
     const app = await msalReady;
@@ -144,6 +203,7 @@
     showView("app");
     refreshOutlookButton();
     loadCustomers();
+    route();
   }
 
   $("login-form").addEventListener("submit", async (e) => {
@@ -282,6 +342,7 @@
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = form.elements;
+    if (!f.first_name.value.trim() && !f.last_name.value.trim()) return toast("Add a name or a company.");
     const payload = {
       first_name: f.first_name.value.trim(),
       last_name: f.last_name.value.trim(),
@@ -479,6 +540,989 @@
       const { error } = await sb.from("follow_ups").delete().eq("id", btn.dataset.id);
       if (error) return toast("Delete failed: " + error.message);
       return openDetail(id);
+    }
+  });
+
+  // ---------- Screens (home, today, photos, vendor) ----------
+  const SCREENS = ["home", "today", "photos", "vendor"];
+
+  function route() {
+    const h = decodeURIComponent(location.hash.replace(/^#/, ""));
+    let screen = "home";
+    let vendorId = null;
+    if (h === "today") screen = "today";
+    else if (h === "photos") screen = "photos";
+    else if (h.startsWith("vendor/")) {
+      screen = "vendor";
+      vendorId = h.slice("vendor/".length);
+    }
+    if (screen === "vendor" && vendorId !== state.vendorId) state.photoMonth = null;
+    state.screen = screen;
+    state.vendorId = vendorId;
+    for (const s of SCREENS) $(`${s}-screen`).classList.toggle("hidden", s !== screen);
+    window.scrollTo(0, 0);
+    if (state.user) refreshScreen();
+  }
+
+  function refreshScreen() {
+    if (state.screen === "today") return renderToday();
+    if (state.screen === "photos") return renderPhotos();
+    if (state.screen === "vendor") return renderVendor();
+    return loadDashboard();
+  }
+
+  window.addEventListener("hashchange", route);
+  // Whatever happens in a customer's card (follow-up done, added, deleted) shows up when it closes.
+  $("detail-dialog").addEventListener("close", () => refreshScreen());
+
+  // The new tables come from supabase-upgrade-2026-12.sql. Until it runs, say so plainly.
+  function tablesMissing(error) {
+    return !!error && (error.code === "42P01" || error.code === "PGRST205" || /does not exist|schema cache/i.test(error.message || ""));
+  }
+  const UPGRADE_MSG =
+    "The Commercial photos tables aren't in the database yet. Run supabase-upgrade-2026-12.sql in Supabase (SQL Editor > New query > paste > Run), then reload.";
+
+  function fetchOpenFollowUps() {
+    return sb
+      .from("follow_ups")
+      .select("id,title,due_at,outlook_event_id,customer_id,customers(first_name,last_name,phone,email,address)")
+      .eq("done", false)
+      .lt("due_at", startOfDay(1).toISOString())
+      .order("due_at");
+  }
+
+  function fetchDueVisits(locationIds = null) {
+    let q = sb
+      .from("location_visits")
+      .select("id,visit_date,location_id,vendor_locations(id,name,address,vendor_id,vendors(id,name))")
+      .eq("photos_sent", false)
+      .lte("visit_date", todayYmd())
+      .order("visit_date");
+    if (locationIds) q = q.in("location_id", locationIds);
+    return q;
+  }
+
+  const plural = (n, one, many = one + "s") => `${n} ${n === 1 ? one : many}`;
+  const customerName = (c) => `${c?.first_name ?? ""} ${c?.last_name ?? ""}`.trim() || "Unnamed";
+
+  async function loadDashboard() {
+    const [fu, vis] = await Promise.all([fetchOpenFollowUps(), fetchDueVisits()]);
+    if (fu.error) {
+      $("tile-today").textContent = "Could not load";
+    } else {
+      const t0 = startOfDay(0);
+      const overdue = fu.data.filter((f) => new Date(f.due_at) < t0).length;
+      $("tile-today").textContent = `${overdue} overdue · ${fu.data.length - overdue} due today`;
+    }
+    if (vis.error) $("tile-photos").textContent = tablesMissing(vis.error) ? "Needs the database upgrade" : "Could not load";
+    else $("tile-photos").textContent = vis.data.length ? `${vis.data.length} to send` : "All photos sent";
+  }
+
+  // ---------- Today ----------
+  function followUpBody(c) {
+    return `Customer: ${customerName(c)}\nPhone: ${c?.phone || "-"}\nEmail: ${c?.email || "-"}\nAddress: ${c?.address || "-"}`;
+  }
+
+  async function renderToday() {
+    const body = $("today-body");
+    body.innerHTML = '<p class="muted">Loading...</p>';
+    const [fu, vis] = await Promise.all([fetchOpenFollowUps(), fetchDueVisits()]);
+    if (state.screen !== "today") return;
+    if (fu.error) {
+      body.innerHTML = `<p class="error">Could not load follow-ups: ${esc(fu.error.message)}</p>`;
+      return;
+    }
+    state.todayItems = fu.data;
+    const t0 = startOfDay(0);
+    const overdue = fu.data.filter((f) => new Date(f.due_at) < t0);
+    const dueToday = fu.data.filter((f) => new Date(f.due_at) >= t0);
+
+    // Photos still to send, one line per vendor
+    const byVendor = new Map();
+    for (const v of vis.error ? [] : vis.data) {
+      const vendor = v.vendor_locations?.vendors;
+      if (!vendor) continue;
+      const entry = byVendor.get(vendor.id) || { vendor, count: 0 };
+      entry.count += 1;
+      byVendor.set(vendor.id, entry);
+    }
+
+    const item = (f, late) => {
+      const c = f.customers || {};
+      const when = late
+        ? new Date(f.due_at).toLocaleDateString([], { month: "short", day: "numeric" })
+        : new Date(f.due_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      return `
+        <div class="today-item ${late ? "late" : ""}">
+          <div class="today-main" data-open="${esc(f.customer_id)}">
+            <b>${esc(customerName(c))}</b>
+            <span class="today-title">${esc(f.title)}</span>
+            <span class="stamp">${late ? "Was due " : ""}${esc(when)}</span>
+          </div>
+          <div class="actions">
+            ${c.phone ? `<a class="btn small" href="tel:${esc(c.phone)}">Call</a>` : ""}
+            <button class="small primary" data-today="done" data-id="${esc(f.id)}">Done</button>
+            <button class="small" data-today="tomorrow" data-id="${esc(f.id)}">Tomorrow</button>
+          </div>
+        </div>`;
+    };
+
+    let html = "";
+    if (overdue.length) html += `<h3 class="section-title late-text">Overdue (${overdue.length})</h3>${overdue.map((f) => item(f, true)).join("")}`;
+    if (dueToday.length) html += `<h3 class="section-title">Due today (${dueToday.length})</h3>${dueToday.map((f) => item(f, false)).join("")}`;
+    if (byVendor.size) {
+      html += `<h3 class="section-title orange-text">Commercial photos</h3>`;
+      for (const { vendor, count } of byVendor.values()) {
+        html += `<a class="today-photos" href="#vendor/${esc(vendor.id)}"><b>${esc(vendor.name)}</b> ${esc(plural(count, "location"))} still need photos sent <span aria-hidden="true">&rsaquo;</span></a>`;
+      }
+    }
+    body.innerHTML = html || '<p class="muted center">Nothing due today.</p>';
+  }
+
+  async function moveFollowUpToTomorrow(f) {
+    const old = new Date(f.due_at);
+    const next = startOfDay(1);
+    next.setHours(old.getHours(), old.getMinutes(), 0, 0);
+    let outlookId = f.outlook_event_id;
+    let warning = "";
+    if (await getActiveAccount()) {
+      // Make the new event first, then remove the old one, so nothing is lost if Outlook fails.
+      const newId = await createOutlookEvent({ subject: f.title, start: next, body: followUpBody(f.customers) });
+      if (outlookId) {
+        try {
+          await deleteOutlookEvent(outlookId);
+        } catch (err) {
+          console.warn("Could not remove the old Outlook event", err);
+          warning = " The old Outlook event is still there.";
+        }
+      }
+      outlookId = newId;
+    } else if (outlookId) {
+      warning = " Connect Outlook on this device to move the calendar event too.";
+    }
+    const { error } = await sb
+      .from("follow_ups")
+      .update({ due_at: next.toISOString(), outlook_event_id: outlookId })
+      .eq("id", f.id);
+    if (error) throw error;
+    return warning;
+  }
+
+  $("today-body").addEventListener("click", async (e) => {
+    const open = e.target.closest("[data-open]");
+    if (open) return openDetail(open.dataset.open);
+    const btn = e.target.closest("[data-today]");
+    if (!btn) return;
+    const f = state.todayItems.find((x) => x.id === btn.dataset.id);
+    if (!f) return;
+    btn.disabled = true;
+    try {
+      if (btn.dataset.today === "done") {
+        const { error } = await sb.from("follow_ups").update({ done: true }).eq("id", f.id);
+        if (error) throw error;
+        toast("Marked done");
+      } else {
+        const warning = await moveFollowUpToTomorrow(f);
+        toast("Moved to tomorrow." + warning);
+      }
+      renderToday();
+    } catch (err) {
+      btn.disabled = false;
+      toast("Could not update: " + err.message);
+    }
+  });
+
+  // ---------- Commercial photos: vendors ----------
+  async function renderPhotos() {
+    const body = $("photos-body");
+    body.innerHTML = '<p class="muted">Loading...</p>';
+    const [start, end] = monthRange(todayYmd().slice(0, 7));
+    const [vRes, lRes, dueRes, monthRes] = await Promise.all([
+      sb.from("vendors").select("*").order("name"),
+      sb.from("vendor_locations").select("id,vendor_id").eq("active", true),
+      fetchDueVisits(),
+      sb.from("location_visits").select("id,location_id,photos_sent,vendor_locations(vendor_id)").gte("visit_date", start).lte("visit_date", end),
+    ]);
+    if (state.screen !== "photos") return;
+    const err = vRes.error || lRes.error || dueRes.error || monthRes.error;
+    if (err) {
+      body.innerHTML = `<p class="error">${esc(tablesMissing(err) ? UPGRADE_MSG : "Could not load vendors: " + err.message)}</p>`;
+      return;
+    }
+    const thisMonth = monthLabel(todayYmd().slice(0, 7));
+    const cards = vRes.data.map((v) => {
+      const locs = lRes.data.filter((l) => l.vendor_id === v.id).length;
+      const toSend = dueRes.data.filter((x) => x.vendor_locations?.vendor_id === v.id).length;
+      const sent = monthRes.data.filter((x) => x.photos_sent && x.vendor_locations?.vendor_id === v.id).length;
+      return `
+        <a class="vendor-card" href="#vendor/${esc(v.id)}">
+          <div class="vendor-card-top"><b>${esc(v.name)}</b><span aria-hidden="true">&rsaquo;</span></div>
+          <div class="muted">${esc(plural(locs, "location"))}${v.contact_name ? ` · photos to ${esc(v.contact_name)}` : ""}</div>
+          <div class="vendor-stats">
+            <span class="${toSend ? "pill orange" : "pill"}">${toSend ? `${toSend} to send` : "All sent"}</span>
+            <span class="pill">${sent} sent in ${esc(thisMonth)}</span>
+          </div>
+        </a>`;
+    });
+    body.innerHTML = `
+      ${cards.join("")}
+      <button class="vendor-card add-vendor" data-action="add-vendor">+ Add new vendor</button>`;
+  }
+
+  $("photos-body").addEventListener("click", (e) => {
+    if (e.target.closest('[data-action="add-vendor"]')) openVendorDialog(null);
+  });
+
+  // ---------- One vendor: checklist and schedule ----------
+  function mailtoLink({ to, cc, subject, body }) {
+    const list = (s) =>
+      String(s || "")
+        .split(/[,;]\s*/)
+        .filter(Boolean)
+        .map((a) => encodeURIComponent(a.trim()).replace(/%40/g, "@"))
+        .join(",");
+    const params = [];
+    if (cc) params.push("cc=" + list(cc));
+    params.push("subject=" + encodeURIComponent(subject));
+    params.push("body=" + encodeURIComponent(body));
+    return `mailto:${list(to)}?${params.join("&")}`;
+  }
+  const firstName = (s) => String(s || "").trim().split(/\s+/)[0] || "there";
+
+  async function loadVendorData() {
+    const id = state.vendorId;
+    if (!state.photoMonth) state.photoMonth = todayYmd().slice(0, 7);
+    const [start, end] = monthRange(state.photoMonth);
+    const [vRes, lRes] = await Promise.all([
+      sb.from("vendors").select("*").eq("id", id).maybeSingle(),
+      sb.from("vendor_locations").select("*").eq("vendor_id", id).order("sort_order").order("name"),
+    ]);
+    const err = vRes.error || lRes.error;
+    if (err) throw err;
+    if (!vRes.data) return null;
+    const ids = lRes.data.map((l) => l.id);
+    let due = [];
+    let month = [];
+    if (ids.length) {
+      const [dRes, mRes] = await Promise.all([
+        fetchDueVisits(ids),
+        sb.from("location_visits").select("*").in("location_id", ids).gte("visit_date", start).lte("visit_date", end).order("visit_date"),
+      ]);
+      if (dRes.error || mRes.error) throw dRes.error || mRes.error;
+      due = dRes.data;
+      month = mRes.data;
+    }
+    return {
+      vendor: vRes.data,
+      locations: lRes.data,
+      locById: Object.fromEntries(lRes.data.map((l) => [l.id, l])),
+      due,
+      month,
+    };
+  }
+
+  function photosEmail(vendor, loc, date) {
+    return mailtoLink({
+      to: vendor.email,
+      cc: vendor.cc_email,
+      subject: `Photos - ${loc.name} - ${fmtDay(date)}`,
+      body:
+        `Hi ${firstName(vendor.contact_name)},\n\n` +
+        `Attached are the photos from the cleaning at ${loc.name}${loc.address ? ` (${loc.address})` : ""} on ${fmtDay(date)}.\n\n` +
+        `Thanks,\n${SIGNATURE}`,
+    });
+  }
+
+  function scheduleEmail(data) {
+    const { vendor, month, locById } = data;
+    const lines = month.map((v) => `${fmtDay(v.visit_date)} - ${locById[v.location_id]?.name ?? "Location"}`);
+    return mailtoLink({
+      to: vendor.email,
+      cc: vendor.cc_email,
+      subject: `${vendor.name} cleaning schedule - ${monthLabel(state.photoMonth)}`,
+      body:
+        `Hi ${firstName(vendor.contact_name)},\n\n` +
+        `Here is the cleaning schedule for ${monthLabel(state.photoMonth)}:\n\n` +
+        `${lines.join("\n")}\n\n` +
+        `Thanks,\n${SIGNATURE}`,
+    });
+  }
+
+  async function renderVendor() {
+    const body = $("vendor-body");
+    body.innerHTML = '<p class="muted">Loading...</p>';
+    let data;
+    try {
+      data = await loadVendorData();
+    } catch (err) {
+      if (state.screen === "vendor")
+        body.innerHTML = `<p class="error">${esc(tablesMissing(err) ? UPGRADE_MSG : "Could not load this vendor: " + err.message)}</p>`;
+      return;
+    }
+    if (state.screen !== "vendor") return;
+    if (!data) {
+      $("vendor-title").textContent = "Vendor";
+      body.innerHTML = '<p class="muted">This vendor was not found. <a href="#photos">Back to vendors</a></p>';
+      return;
+    }
+    state.vendorData = data;
+    const { vendor, locations, locById, due, month } = data;
+    $("vendor-title").textContent = vendor.name;
+    const today = todayYmd();
+    const noEmail = !vendor.email;
+
+    const dueRow = (v) => {
+      const loc = locById[v.location_id] || {};
+      const late = v.visit_date < today;
+      return `
+        <div class="visit-row ${late ? "late" : ""}">
+          <div class="visit-main">
+            <b>${esc(loc.name)}</b>
+            <span class="muted small-text">${esc(loc.address || "")}</span>
+            <span class="stamp">${late ? "Cleaned " : "Today, "}${esc(fmtDay(v.visit_date))}</span>
+          </div>
+          <div class="actions">
+            ${noEmail ? "" : `<a class="btn small" href="${esc(photosEmail(vendor, loc, v.visit_date))}">Email photos</a>`}
+            <button class="small primary" data-visit="sent" data-id="${esc(v.id)}">Photos sent</button>
+          </div>
+        </div>`;
+    };
+
+    const monthRow = (v) => {
+      const loc = locById[v.location_id] || {};
+      let status;
+      if (v.photos_sent) status = `<span class="pill ok">Sent</span> <button class="small ghost" data-visit="unsent" data-id="${esc(v.id)}">Undo</button>`;
+      else if (v.visit_date <= today) status = '<span class="pill orange">Photos due</span>';
+      else status = '<span class="pill">Coming up</span>';
+      return `
+        <div class="visit-row compact">
+          <div class="visit-main"><span class="stamp">${esc(fmtDay(v.visit_date))}</span><b>${esc(loc.name)}</b></div>
+          <div class="actions">${status}</div>
+        </div>`;
+    };
+
+    const activeLocs = locations.filter((l) => l.active);
+    const scheduled = new Set(month.map((v) => v.location_id));
+    const unscheduled = activeLocs.filter((l) => !scheduled.has(l.id)).length;
+
+    body.innerHTML = `
+      <div class="vendor-info">
+        <div class="muted">${vendor.contact_name ? `Photos go to ${esc(vendor.contact_name)}` : "No contact yet"}${vendor.email ? ` · ${esc(vendor.email)}` : ""}${vendor.cc_email ? ` · cc ${esc(vendor.cc_email)}` : ""}</div>
+        <button class="small" data-action="edit-vendor">Edit vendor</button>
+      </div>
+      ${noEmail ? '<p class="error small-text">Add an email in Edit vendor to turn on the email buttons.</p>' : ""}
+
+      <h3 class="section-title orange-text">Send photos${due.length ? ` (${due.length})` : ""}</h3>
+      ${due.length ? due.map(dueRow).join("") : '<p class="muted">All photos sent.</p>'}
+
+      <div class="month-nav">
+        <button class="small ghost" data-action="prev-month" aria-label="Previous month">&lsaquo;</button>
+        <h3>${esc(monthLabel(state.photoMonth))}</h3>
+        <button class="small ghost" data-action="next-month" aria-label="Next month">&rsaquo;</button>
+      </div>
+      <div class="inline-actions">
+        <button class="small primary" data-action="set-dates" ${activeLocs.length ? "" : "disabled"}>Set dates</button>
+        ${month.length && !noEmail ? `<a class="btn small" href="${esc(scheduleEmail(data))}">Email schedule</a>` : ""}
+      </div>
+      ${
+        activeLocs.length
+          ? unscheduled
+            ? `<p class="muted small-text">${esc(plural(unscheduled, "location"))} with no date in ${esc(monthLabel(state.photoMonth))}.</p>`
+            : ""
+          : '<p class="muted">No locations yet. Add them in Edit vendor.</p>'
+      }
+      <div style="margin-top:8px">${month.map(monthRow).join("")}</div>`;
+  }
+
+  $("vendor-body").addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-action],[data-visit]");
+    if (!btn) return;
+    const data = state.vendorData;
+    if (btn.dataset.visit) {
+      const sent = btn.dataset.visit === "sent";
+      btn.disabled = true;
+      const { error } = await sb
+        .from("location_visits")
+        .update({ photos_sent: sent, photos_sent_at: sent ? new Date().toISOString() : null })
+        .eq("id", btn.dataset.id);
+      if (error) {
+        btn.disabled = false;
+        return toast("Could not update: " + error.message);
+      }
+      toast(sent ? "Marked as sent" : "Marked as not sent");
+      return renderVendor();
+    }
+    const action = btn.dataset.action;
+    if (action === "prev-month" || action === "next-month") {
+      state.photoMonth = shiftMonth(state.photoMonth, action === "prev-month" ? -1 : 1);
+      return renderVendor();
+    }
+    if (action === "edit-vendor") return openVendorDialog(data);
+    if (action === "set-dates") return openScheduleDialog();
+  });
+
+  // ---------- Monthly dates ----------
+  function openScheduleDialog() {
+    const { vendor, locations, month } = state.vendorData;
+    const [min, max] = monthRange(state.photoMonth);
+    const dateFor = (locId) => month.find((v) => v.location_id === locId)?.visit_date ?? "";
+    const locs = locations.filter((l) => l.active || dateFor(l.id));
+    $("schedule-body").innerHTML = `
+      <h2>${esc(vendor.name)} · ${esc(monthLabel(state.photoMonth))}</h2>
+      <p class="muted small-text">Pick the cleaning day for each location. Saving puts them on your Outlook calendar in orange.</p>
+      ${locs
+        .map(
+          (l) => `
+        <label class="sched-row">
+          <span><b>${esc(l.name)}</b><span class="small-text">${esc(l.address || "")}</span></span>
+          <input type="date" data-loc="${esc(l.id)}" min="${min}" max="${max}" value="${esc(dateFor(l.id))}" />
+        </label>`
+        )
+        .join("")}
+      <div class="dialog-actions">
+        <button class="ghost" data-action="cancel">Cancel</button>
+        <button class="primary" data-action="save">Save dates</button>
+      </div>`;
+    $("schedule-dialog").showModal();
+  }
+
+  $("schedule-body").addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-action]");
+    if (!btn) return;
+    if (btn.dataset.action === "cancel") return $("schedule-dialog").close();
+    if (btn.dataset.action !== "save") return;
+
+    const { vendor, locById, month } = state.vendorData;
+    const [min, max] = monthRange(state.photoMonth);
+    const connected = !!(await getActiveAccount());
+    let changed = 0;
+    let outlookProblems = 0;
+    let leftInOutlook = 0;
+    btn.disabled = true;
+    btn.textContent = "Saving...";
+    try {
+      for (const input of $("schedule-body").querySelectorAll("input[data-loc]")) {
+        const loc = locById[input.dataset.loc];
+        const newDate = input.value;
+        if (newDate && (newDate < min || newDate > max)) throw new Error(`${loc.name}: pick a day in ${monthLabel(state.photoMonth)}.`);
+        const existing = month.find((v) => v.location_id === loc.id);
+        if ((existing?.visit_date ?? "") === newDate) continue;
+        changed += 1;
+
+        if (existing?.outlook_event_id) {
+          if (connected) {
+            try {
+              await deleteOutlookEvent(existing.outlook_event_id);
+            } catch (err) {
+              console.warn(err);
+              outlookProblems += 1;
+            }
+          } else leftInOutlook += 1;
+        }
+        if (!newDate) {
+          const { error } = await sb.from("location_visits").delete().eq("id", existing.id);
+          if (error) throw error;
+          continue;
+        }
+        let eventId = null;
+        if (connected) {
+          try {
+            eventId = await createOutlookAllDayEvent({
+              subject: `The Nice Guy Washing Services - ${loc.name} - ${vendor.service || "Pressure Washing"}`,
+              date: newDate,
+              body: `${vendor.name}\n${loc.address || ""}\nEmail the photos to ${vendor.contact_name || vendor.name} the same day.`,
+            });
+          } catch (err) {
+            console.warn(err);
+            outlookProblems += 1;
+          }
+        }
+        const { error } = existing
+          ? await sb
+              .from("location_visits")
+              .update({ visit_date: newDate, outlook_event_id: eventId, photos_sent: false, photos_sent_at: null })
+              .eq("id", existing.id)
+          : await sb.from("location_visits").insert({ location_id: loc.id, visit_date: newDate, outlook_event_id: eventId });
+        if (error) throw error;
+      }
+      $("schedule-dialog").close();
+      let msg = changed ? `Saved ${plural(changed, "date")}.` : "No changes.";
+      if (changed && !connected) msg += " Connect Outlook on this device to add them to your calendar.";
+      if (outlookProblems) msg += ` Outlook had trouble with ${plural(outlookProblems, "event")}.`;
+      if (leftInOutlook) msg += ` ${plural(leftInOutlook, "old event")} still in Outlook.`;
+      toast(msg);
+    } catch (err) {
+      toast("Could not save: " + err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Save dates";
+      renderVendor();
+    }
+  });
+
+  // ---------- Add / edit vendor ----------
+  let vendorForm = null; // { id, name, contact_name, email, cc_email, service, locations: [{ id?, name, address }], removed: [] }
+
+  function openVendorDialog(data) {
+    const v = data?.vendor;
+    vendorForm = {
+      id: v?.id ?? null,
+      name: v?.name ?? "",
+      contact_name: v?.contact_name ?? "",
+      email: v?.email ?? "",
+      cc_email: v?.cc_email ?? "",
+      service: v?.service ?? "Pressure Washing",
+      locations: (data?.locations ?? []).filter((l) => l.active).map((l) => ({ id: l.id, name: l.name, address: l.address })),
+      removed: [],
+    };
+    if (!vendorForm.locations.length) vendorForm.locations.push({ name: "", address: "" });
+    renderVendorDialog();
+    $("vendor-dialog").showModal();
+  }
+
+  function readVendorDialog() {
+    const body = $("vendor-dialog-body");
+    for (const key of ["name", "contact_name", "email", "cc_email", "service"]) {
+      const el = body.querySelector(`[data-field="${key}"]`);
+      if (el) vendorForm[key] = el.value;
+    }
+    body.querySelectorAll("[data-loc-index]").forEach((row) => {
+      const loc = vendorForm.locations[Number(row.dataset.locIndex)];
+      if (!loc) return;
+      loc.name = row.querySelector('[data-loc-field="name"]').value;
+      loc.address = row.querySelector('[data-loc-field="address"]').value;
+    });
+  }
+
+  function renderVendorDialog() {
+    const f = vendorForm;
+    const field = (key, label, type = "text", placeholder = "") =>
+      `<label>${label}<input type="${type}" data-field="${key}" value="${esc(f[key])}" placeholder="${esc(placeholder)}" /></label>`;
+    $("vendor-dialog-body").innerHTML = `
+      <h2>${f.id ? "Edit vendor" : "Add new vendor"}</h2>
+      ${field("name", "Vendor name", "text", "Prologic")}
+      <div class="row">
+        ${field("contact_name", "Who gets the photos", "text", "Ari")}
+        ${field("service", "Service on the calendar")}
+      </div>
+      ${field("email", "Their email", "email")}
+      ${field("cc_email", "Also send a copy to (optional)", "text", "Separate several with commas")}
+      <h3 class="section-title">Locations (${f.locations.length})</h3>
+      ${f.locations
+        .map(
+          (l, i) => `
+        <div class="loc-row" data-loc-index="${i}">
+          <input data-loc-field="name" placeholder="Location name" value="${esc(l.name)}" />
+          <input data-loc-field="address" placeholder="Address" value="${esc(l.address)}" />
+          <button class="small ghost" data-action="remove-loc" data-index="${i}" aria-label="Remove location">✕</button>
+        </div>`
+        )
+        .join("")}
+      <div class="inline-actions">
+        <button class="small" data-action="add-loc">+ Add one</button>
+        <label class="btn small file-btn">From Excel<input type="file" accept=".xlsx,.xls,.csv" data-action="loc-file" hidden /></label>
+      </div>
+      <p class="muted small-text">From Excel reads the first sheet: names in the first column, addresses in the second.</p>
+      <div class="dialog-actions">
+        ${f.id ? '<button class="danger" data-action="delete-vendor">Delete</button><span style="flex:1"></span>' : ""}
+        <button class="ghost" data-action="cancel">Cancel</button>
+        <button class="primary" data-action="save">Save</button>
+      </div>`;
+  }
+
+  $("vendor-dialog-body").addEventListener("change", async (e) => {
+    if (e.target.dataset.action !== "loc-file" || !e.target.files[0]) return;
+    readVendorDialog();
+    try {
+      const sheets = await readWorkbook(e.target.files[0]);
+      const rows = sheets[0]?.allRows ?? [];
+      const looksLikeHeader = rows[0] && /name|location|property|address/i.test(String(rows[0][0]));
+      const found = rows
+        .slice(looksLikeHeader ? 1 : 0)
+        .map((r) => ({ name: String(r[0] ?? "").trim(), address: String(r[1] ?? "").trim() }))
+        .filter((l) => l.name);
+      vendorForm.locations = vendorForm.locations.filter((l) => l.id || l.name.trim() || l.address.trim());
+      vendorForm.locations.push(...found);
+      renderVendorDialog();
+      toast(`Added ${plural(found.length, "location")} from the file`);
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
+  $("vendor-dialog-body").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-action]");
+    if (!btn) return;
+    const action = btn.dataset.action;
+    if (action === "cancel") return $("vendor-dialog").close();
+    readVendorDialog();
+
+    if (action === "add-loc") {
+      vendorForm.locations.push({ name: "", address: "" });
+      renderVendorDialog();
+      const rows = $("vendor-dialog-body").querySelectorAll('[data-loc-field="name"]');
+      rows[rows.length - 1]?.focus();
+      return;
+    }
+    if (action === "remove-loc") {
+      const [gone] = vendorForm.locations.splice(Number(btn.dataset.index), 1);
+      if (gone?.id) vendorForm.removed.push(gone.id);
+      return renderVendorDialog();
+    }
+    if (action === "delete-vendor") return deleteVendor(btn);
+    if (action === "save") return saveVendor(btn);
+  });
+
+  async function saveVendor(btn) {
+    const f = vendorForm;
+    if (!f.name.trim()) return toast("Add the vendor's name.");
+    btn.disabled = true;
+    try {
+      const payload = {
+        name: f.name.trim(),
+        contact_name: f.contact_name.trim(),
+        email: f.email.trim(),
+        cc_email: f.cc_email.trim(),
+        service: f.service.trim() || "Pressure Washing",
+      };
+      const { data: vendor, error } = f.id
+        ? await sb.from("vendors").update(payload).eq("id", f.id).select().single()
+        : await sb.from("vendors").insert(payload).select().single();
+      if (error) throw error;
+
+      const locs = f.locations
+        .map((l, i) => ({ ...l, name: l.name.trim(), address: l.address.trim(), sort_order: i }))
+        .filter((l) => l.name);
+      for (const l of locs.filter((x) => x.id)) {
+        const { error: e2 } = await sb
+          .from("vendor_locations")
+          .update({ name: l.name, address: l.address, sort_order: l.sort_order })
+          .eq("id", l.id);
+        if (e2) throw e2;
+      }
+      const fresh = locs.filter((x) => !x.id).map((l) => ({ vendor_id: vendor.id, name: l.name, address: l.address, sort_order: l.sort_order }));
+      if (fresh.length) {
+        const { error: e3 } = await sb.from("vendor_locations").insert(fresh);
+        if (e3) throw e3;
+      }
+      // Removed locations are hidden, not deleted, so their past visits stay on record.
+      if (f.removed.length) {
+        const { error: e4 } = await sb.from("vendor_locations").update({ active: false }).in("id", f.removed);
+        if (e4) throw e4;
+      }
+      $("vendor-dialog").close();
+      toast(f.id ? "Vendor saved" : "Vendor added");
+      const target = `#vendor/${vendor.id}`;
+      if (location.hash === target) renderVendor();
+      else location.hash = target;
+    } catch (err) {
+      toast(tablesMissing(err) ? UPGRADE_MSG : "Could not save: " + err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function deleteVendor(btn) {
+    const f = vendorForm;
+    if (!confirm(`Delete ${f.name} with all its locations and visits? This cannot be undone.`)) return;
+    btn.disabled = true;
+    try {
+      // Take upcoming cleaning days off Outlook too, when this device is connected.
+      if (await getActiveAccount()) {
+        const { data: locs } = await sb.from("vendor_locations").select("id").eq("vendor_id", f.id);
+        const ids = (locs ?? []).map((l) => l.id);
+        if (ids.length) {
+          const { data: upcoming } = await sb
+            .from("location_visits")
+            .select("outlook_event_id")
+            .in("location_id", ids)
+            .gte("visit_date", todayYmd())
+            .not("outlook_event_id", "is", null);
+          for (const v of upcoming ?? []) {
+            try {
+              await deleteOutlookEvent(v.outlook_event_id);
+            } catch (err) {
+              console.warn(err);
+            }
+          }
+        }
+      }
+      const { error } = await sb.from("vendors").delete().eq("id", f.id);
+      if (error) throw error;
+      $("vendor-dialog").close();
+      toast("Vendor deleted");
+      location.hash = "photos";
+    } catch (err) {
+      btn.disabled = false;
+      toast("Could not delete: " + err.message);
+    }
+  }
+
+  // ---------- Excel / CSV ----------
+  let xlsxLoading = null;
+  function loadXlsx() {
+    if (window.XLSX) return Promise.resolve(window.XLSX);
+    xlsxLoading ??= new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = XLSX_URL;
+      s.onload = () => resolve(window.XLSX);
+      s.onerror = () => {
+        xlsxLoading = null;
+        s.remove();
+        reject(new Error("Could not load the Excel reader. Check your connection and try again."));
+      };
+      document.head.appendChild(s);
+    });
+    return xlsxLoading;
+  }
+
+  // Each sheet as { name, header: [...], rows: [[...]], allRows: [[...]] }. The header is the first non-empty row.
+  async function readWorkbook(file) {
+    const XLSX = await loadXlsx();
+    const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
+    return wb.SheetNames.map((name) => {
+      const allRows = XLSX.utils
+        .sheet_to_json(wb.Sheets[name], { header: 1, defval: "", raw: false, blankrows: false })
+        .map((r) => r.map((cell) => String(cell ?? "").trim()))
+        .filter((r) => r.some(Boolean));
+      const [head = [], ...rows] = allRows;
+      const width = Math.max(head.length, ...rows.map((r) => r.length), 0);
+      const seen = new Map();
+      const header = Array.from({ length: width }, (_, i) => {
+        let h = head[i] || `Column ${i + 1}`;
+        const n = (seen.get(h) || 0) + 1;
+        seen.set(h, n);
+        if (n > 1) h = `${h} (${n})`;
+        return h;
+      });
+      return { name, header, rows, allRows };
+    });
+  }
+
+  // ---------- Import leads ----------
+  const IMPORT_FIELDS = [
+    ["skip", "Skip"],
+    ["company", "Company or full name"],
+    ["first_name", "First name"],
+    ["last_name", "Last name"],
+    ["phone", "Phone"],
+    ["email", "Email"],
+    ["address", "Address"],
+    ["note", "Add to note"],
+  ];
+
+  function guessField(header) {
+    const s = header.toLowerCase();
+    if (/first/.test(s)) return "first_name";
+    if (/last|surname/.test(s)) return "last_name";
+    if (/e-?mail/.test(s)) return "email";
+    if (/phone|cell|mobile|\btel\b|telephone/.test(s)) return "phone";
+    if (/address|street|city|zip|postal|\bstate\b/.test(s)) return "address";
+    if (/company|business|organi[sz]ation|institution|property|brokerage/.test(s)) return "company";
+    if (/note|comment|person|contact|manager|title|role|website|office|in charge/.test(s)) return "note";
+    if (/name/.test(s)) return "company";
+    return "skip";
+  }
+
+  const normText = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const phone10 = (s) => String(s || "").replace(/\D/g, "").slice(-10);
+
+  // Same name at the same phone (or address, or email) counts as a duplicate.
+  function dedupeKey({ first_name, last_name, phone, address, email }) {
+    const p = phone10(phone);
+    return `${normText(first_name + last_name)}|${p.length === 10 ? p : normText(address) || String(email || "").toLowerCase()}`;
+  }
+
+  let imp = null; // { fileName, sheets: [{ name, header, rows, checked }], map: { header: field }, segment, stage, busy }
+
+  function openImportDialog() {
+    imp = { fileName: "", sheets: [], map: {}, segment: "commercial", stage: "new_lead", busy: false };
+    renderImport();
+    $("import-dialog").showModal();
+  }
+
+  function buildImport() {
+    const existing = new Set(state.customers.map(dedupeKey));
+    const seen = new Set();
+    const out = [];
+    let skipped = 0;
+    let dupes = 0;
+    for (const sheet of imp.sheets.filter((s) => s.checked)) {
+      for (const row of sheet.rows) {
+        const rec = { company: [], first_name: [], last_name: [], phone: [], email: [], address: [], note: [] };
+        sheet.header.forEach((h, i) => {
+          const field = imp.map[h] || "skip";
+          const value = row[i] || "";
+          if (field === "skip" || !value) return;
+          rec[field].push(field === "note" ? `${h}: ${value}` : value);
+        });
+        const company = rec.company.join(" ");
+        const person = [rec.first_name.join(" "), rec.last_name.join(" ")].filter(Boolean).join(" ");
+        const customer = {
+          first_name: company ? "" : rec.first_name.join(" "),
+          last_name: company || rec.last_name.join(" "),
+          phone: rec.phone[0] || "",
+          email: rec.email[0] || "",
+          address: rec.address.join(", "),
+          segment: imp.segment,
+          stage: imp.stage,
+        };
+        if (!customer.first_name && !customer.last_name) {
+          skipped += 1;
+          continue;
+        }
+        if (!customer.phone && !customer.email && !customer.address) {
+          skipped += 1;
+          continue;
+        }
+        const key = dedupeKey(customer);
+        if (existing.has(key) || seen.has(key)) {
+          dupes += 1;
+          continue;
+        }
+        seen.add(key);
+        const noteLines = [`Imported from ${imp.fileName} (${sheet.name})`];
+        if (company && person) noteLines.push(`Contact: ${person}`);
+        noteLines.push(...rec.note);
+        out.push({ customer, note: noteLines.join("\n") });
+      }
+    }
+    return { rows: out, skipped, dupes };
+  }
+
+  function renderImport() {
+    const body = $("import-body");
+    let html = `
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+        <h2>Import from Excel</h2>
+        <button class="ghost small" data-action="cancel" aria-label="Close">✕</button>
+      </div>
+      <label class="btn file-btn block-btn">${imp.fileName ? "Choose another file" : "Choose an Excel or CSV file"}
+        <input type="file" accept=".xlsx,.xls,.csv" id="import-file" hidden />
+      </label>`;
+    if (!imp.sheets.length) {
+      body.innerHTML = html + '<p class="muted small-text">Works with .xlsx, .xls and .csv. You pick the sheets and columns next.</p>';
+      return;
+    }
+    const headers = [...new Set(imp.sheets.filter((s) => s.checked).flatMap((s) => s.header))];
+    const { rows, skipped, dupes } = buildImport();
+    const first = rows[0];
+    html += `
+      <p class="muted small-text">${esc(imp.fileName)}</p>
+      <h3 class="section-title">Sheets</h3>
+      ${imp.sheets
+        .map(
+          (s, i) => `
+        <label class="check-row"><input type="checkbox" data-sheet="${i}" ${s.checked ? "checked" : ""} ${s.rows.length ? "" : "disabled"} />
+          <span>${esc(s.name)} <span class="muted">(${esc(plural(s.rows.length, "row"))})</span></span></label>`
+        )
+        .join("")}
+      <h3 class="section-title">Columns</h3>
+      ${headers.length ? "" : '<p class="muted">Pick at least one sheet.</p>'}
+      <div class="map-grid">
+        ${headers
+          .map(
+            (h) => `
+          <span class="map-col">${esc(h)}</span>
+          <select data-col="${esc(h)}">
+            ${IMPORT_FIELDS.map(([k, l]) => `<option value="${k}" ${imp.map[h] === k ? "selected" : ""}>${l}</option>`).join("")}
+          </select>`
+          )
+          .join("")}
+      </div>
+      <div class="row" style="margin-top:12px">
+        <label>Type
+          <select data-imp="segment">
+            ${Object.entries(SEGMENT_LABEL).map(([k, l]) => `<option value="${k}" ${imp.segment === k ? "selected" : ""}>${l}</option>`).join("")}
+          </select>
+        </label>
+        <label>Stage
+          <select data-imp="stage">
+            ${STAGES.map(([k, l]) => `<option value="${k}" ${imp.stage === k ? "selected" : ""}>${l}</option>`).join("")}
+          </select>
+        </label>
+      </div>
+      ${
+        first
+          ? `<h3 class="section-title">One row, as it will look</h3>
+        <div class="customer-item preview-item">
+          <div class="name">${esc(customerName(first.customer))}<span class="badge">${esc(STAGE_LABEL[imp.stage])}</span></div>
+          <div class="meta">${esc([first.customer.phone, first.customer.email, first.customer.address].filter(Boolean).join(" · "))}</div>
+          <div class="meta">${esc(first.note).replace(/\n/g, "<br>")}</div>
+        </div>`
+          : ""
+      }
+      <p class="muted small-text">${esc(plural(rows.length, "new lead"))}${skipped ? ` · ${skipped} skipped with no name, phone, email or address` : ""}${dupes ? ` · ${dupes} already in the CRM` : ""}</p>
+      <div class="dialog-actions">
+        <button class="ghost" data-action="cancel">Cancel</button>
+        <button class="primary" data-action="import" ${rows.length && !imp.busy ? "" : "disabled"}>${imp.busy ? "Adding..." : `Add ${esc(plural(rows.length, "lead"))}`}</button>
+      </div>`;
+    body.innerHTML = html;
+  }
+
+  $("import-btn").addEventListener("click", openImportDialog);
+
+  $("import-body").addEventListener("change", async (e) => {
+    const t = e.target;
+    if (t.id === "import-file" && t.files[0]) {
+      const file = t.files[0];
+      try {
+        const sheets = await readWorkbook(file);
+        imp.fileName = file.name;
+        imp.sheets = sheets.map((s) => ({ ...s, checked: s.rows.length > 0 && !/summary/i.test(s.name) }));
+        imp.map = {};
+        for (const s of imp.sheets) for (const h of s.header) imp.map[h] ??= guessField(h);
+      } catch (err) {
+        toast("Could not read that file: " + err.message);
+      }
+    } else if (t.dataset.sheet !== undefined) {
+      imp.sheets[Number(t.dataset.sheet)].checked = t.checked;
+    } else if (t.dataset.col !== undefined) {
+      imp.map[t.dataset.col] = t.value;
+    } else if (t.dataset.imp) {
+      imp[t.dataset.imp] = t.value;
+    } else return;
+    renderImport();
+  });
+
+  $("import-body").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-action]");
+    if (!btn) return;
+    if (btn.dataset.action === "cancel") {
+      if (!imp.busy) $("import-dialog").close();
+      return;
+    }
+    if (btn.dataset.action !== "import" || imp.busy) return;
+
+    const { rows } = buildImport();
+    if (!rows.length) return;
+    imp.busy = true;
+    renderImport();
+    const button = () => $("import-body").querySelector('[data-action="import"]');
+    let added = 0;
+    try {
+      for (let i = 0; i < rows.length; i += 200) {
+        const batch = rows.slice(i, i + 200).map((r) => ({ ...r, id: crypto.randomUUID() }));
+        const { error } = await sb.from("customers").insert(batch.map((r) => ({ id: r.id, ...r.customer })));
+        if (error) throw error;
+        added += batch.length;
+        const { error: noteError } = await sb.from("notes").insert(batch.map((r) => ({ customer_id: r.id, body: r.note })));
+        if (noteError) throw noteError;
+        if (button()) button().textContent = `Adding... ${added} of ${rows.length}`;
+      }
+      imp.busy = false;
+      $("import-dialog").close();
+      toast(`Added ${plural(added, "lead")}`);
+    } catch (err) {
+      imp.busy = false;
+      renderImport();
+      toast(`Stopped after ${plural(added, "lead")}: ${err.message}`);
+    }
+    if (added) {
+      state.search = "";
+      $("search").value = "";
+      if (state.segment !== imp.segment) setSegment(imp.segment);
+      await loadCustomers();
     }
   });
 

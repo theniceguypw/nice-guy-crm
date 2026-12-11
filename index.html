@@ -38,21 +38,69 @@
       </div>
     </header>
 
-    <nav class="segments" role="tablist">
-      <button class="segment active" data-segment="residential" role="tab">Residential</button>
-      <button class="segment" data-segment="commercial" role="tab">Commercial</button>
-    </nav>
+    <!-- Home: pipeline -->
+    <div id="home-screen" class="screen">
+      <nav class="segments" role="tablist">
+        <button class="segment active" data-segment="residential" role="tab">Residential</button>
+        <button class="segment" data-segment="commercial" role="tab">Commercial</button>
+      </nav>
 
-    <div class="funnel" id="funnel"></div>
-
-    <main class="content">
-      <div class="list-toolbar">
-        <input id="search" type="search" placeholder="Search name, phone, email, address" />
-        <button id="add-customer-btn" class="primary small">+ Add</button>
+      <div class="tiles">
+        <a class="tile" href="#today">
+          <span class="tile-title">Today</span>
+          <span class="tile-sub" id="tile-today">Loading...</span>
+        </a>
+        <a class="tile orange" href="#photos">
+          <span class="tile-title">Commercial photos</span>
+          <span class="tile-sub" id="tile-photos">Loading...</span>
+        </a>
       </div>
-      <ul id="customer-list" class="customer-list"></ul>
-      <p id="empty-state" class="muted center" hidden>No customers here yet.</p>
-    </main>
+
+      <div class="funnel" id="funnel"></div>
+
+      <main class="content">
+        <div class="list-toolbar">
+          <input id="search" type="search" placeholder="Search name, phone, email, address" />
+          <button id="import-btn" class="small">Import</button>
+          <button id="add-customer-btn" class="primary small">+ Add</button>
+        </div>
+        <ul id="customer-list" class="customer-list"></ul>
+        <p id="empty-state" class="muted center" hidden>No customers here yet.</p>
+      </main>
+    </div>
+
+    <!-- Today: follow-ups due and photos to send -->
+    <div id="today-screen" class="screen hidden">
+      <main class="content">
+        <div class="screen-head">
+          <a class="btn ghost small" href="#">&lsaquo; Back</a>
+          <h2>Today</h2>
+        </div>
+        <div id="today-body"></div>
+      </main>
+    </div>
+
+    <!-- Commercial photos: list of vendors -->
+    <div id="photos-screen" class="screen hidden">
+      <main class="content">
+        <div class="screen-head">
+          <a class="btn ghost small" href="#">&lsaquo; Back</a>
+          <h2>Commercial photos</h2>
+        </div>
+        <div id="photos-body"></div>
+      </main>
+    </div>
+
+    <!-- One vendor: photos checklist and monthly schedule -->
+    <div id="vendor-screen" class="screen hidden">
+      <main class="content">
+        <div class="screen-head">
+          <a class="btn ghost small" href="#photos">&lsaquo; Vendors</a>
+          <h2 id="vendor-title">Vendor</h2>
+        </div>
+        <div id="vendor-body"></div>
+      </main>
+    </div>
   </section>
 
   <!-- Add / edit customer dialog -->
@@ -60,8 +108,8 @@
     <form id="customer-form" method="dialog" class="dialog-body">
       <h2 id="customer-dialog-title">New customer</h2>
       <div class="row">
-        <label>First name<input name="first_name" required /></label>
-        <label>Last name<input name="last_name" /></label>
+        <label>First name<input name="first_name" /></label>
+        <label>Last name or company<input name="last_name" /></label>
       </div>
       <label>Phone<input name="phone" type="tel" /></label>
       <label>Email<input name="email" type="email" /></label>
@@ -85,6 +133,21 @@
   <!-- Customer detail dialog: notes and follow-ups -->
   <dialog id="detail-dialog">
     <div class="dialog-body" id="detail-body"></div>
+  </dialog>
+
+  <!-- Import from Excel -->
+  <dialog id="import-dialog">
+    <div class="dialog-body" id="import-body"></div>
+  </dialog>
+
+  <!-- Add / edit vendor -->
+  <dialog id="vendor-dialog">
+    <div class="dialog-body" id="vendor-dialog-body"></div>
+  </dialog>
+
+  <!-- Monthly cleaning dates for a vendor -->
+  <dialog id="schedule-dialog">
+    <div class="dialog-body" id="schedule-body"></div>
   </dialog>
 
   <div id="toast" class="toast" hidden></div>
