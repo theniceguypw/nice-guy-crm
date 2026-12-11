@@ -164,6 +164,26 @@ What the new parts do:
 
 ---
 
+## Part 7: Routes and door knocking
+
+Do this once, before the new version goes live.
+
+1. In Supabase, open **SQL Editor**, then **+ New query**.
+2. Open `supabase-upgrade-2026-12-routes.sql`, copy everything, paste it in, and click **Run**. You should see "Success. No rows returned." It is safe to run again.
+3. Open the app and reload it. The home screen now has **Routes** and **Door knocking** tiles.
+
+What the new parts do:
+
+- **Routes:** a week view, Monday to Sunday. Tap **+ Plan route** on any day to build that day's route. Add stops from that day's Outlook calendar, your plazas, the CRM, a typed address, or by tapping the map. The bar at the bottom adds up drive time plus time at each stop, and shows when you'll be back home and how much time is left before your end time. It turns orange when under 30 minutes are left and red when you're over.
+- **Best order** puts the stops in the quickest order and keeps booked times. **Google Maps** buttons open the route in Google Maps, 4 stops at a time.
+- **Today** shows the day's routes with a **Start** button.
+- Route settings (tap the day and hours line at the top of a route) hold the start address, start and end times, whether to count the drive home, the traffic cushion, **Copy to another day** and **Delete route**. The start address begins as 1198 Venetian Way; fix the city or zip there if needed.
+- **Door knocking:** a map with income shading by area (Census figures), gated communities from free map data, and your own marks. Belle Meade is treated as semi-gated, so it's not marked to skip. Tap an area to mark it gated or semi-gated yourself, draw your own areas, mark each door (not home, talked, not interested, lead), and turn a door into a CRM lead. **Plan knocking here** adds a door knocking stop to a day's route.
+
+Drive times come from a free routing service, with a traffic cushion on top. If that service doesn't answer, the app uses rough guesses and says so on the bar.
+
+---
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -176,6 +196,7 @@ What the new parts do:
 | Outlook error 403 | `Calendars.ReadWrite` was not added in step 2.3, or a work account needs admin consent. |
 | Changes to the app are not showing on your phone | Close the app fully and reopen it. If it still looks old, clear the site data in Safari settings, or delete and re-add the home-screen icon. |
 | Commercial photos says the tables aren't in the database | Run `supabase-upgrade-2026-12.sql` (Part 6), then reload the app. |
+| Routes says it needs the database upgrade | Run `supabase-upgrade-2026-12-routes.sql` (Part 7), then reload the app. |
 | Supabase says the project is paused | Free projects can pause after a period of no use. Open the project in supabase.com and click **Restore**. |
 
 ---
