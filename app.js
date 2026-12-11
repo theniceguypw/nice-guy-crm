@@ -544,21 +544,31 @@
   });
 
   // ---------- Screens (home, today, photos, vendor) ----------
-  const SCREENS = ["home", "today", "photos", "vendor"];
+  const SCREENS = ["home", "today", "photos", "vendor", "routes", "route", "knock"];
 
   function route() {
     const h = decodeURIComponent(location.hash.replace(/^#/, ""));
     let screen = "home";
     let vendorId = null;
+    let routeId = null;
     if (h === "today") screen = "today";
     else if (h === "photos") screen = "photos";
+    else if (h === "routes" || h.startsWith("routes/")) {
+      screen = "routes";
+      routeId = h.slice("routes/".length) || null; // week start, YYYY-MM-DD
+    } else if (h.startsWith("route/")) {
+      screen = "route";
+      routeId = h.slice("route/".length);
+    } else if (h === "knock") screen = "knock";
     else if (h.startsWith("vendor/")) {
       screen = "vendor";
       vendorId = h.slice("vendor/".length);
     }
     if (screen === "vendor" && vendorId !== state.vendorId) state.photoMonth = null;
+    if (state.screen === "route" && screen !== "route" && window.NGRoutes) window.NGRoutes.leaveRoute();
     state.screen = screen;
     state.vendorId = vendorId;
+    state.routeParam = routeId;
     for (const s of SCREENS) $(`${s}-screen`).classList.toggle("hidden", s !== screen);
     window.scrollTo(0, 0);
     if (state.user) refreshScreen();
@@ -568,6 +578,9 @@
     if (state.screen === "today") return renderToday();
     if (state.screen === "photos") return renderPhotos();
     if (state.screen === "vendor") return renderVendor();
+    if (state.screen === "routes") return window.NGRoutes?.renderWeek(state.routeParam);
+    if (state.screen === "route") return window.NGRoutes?.renderRoute(state.routeParam);
+    if (state.screen === "knock") return window.NGRoutes?.renderKnock();
     return loadDashboard();
   }
 
@@ -616,6 +629,7 @@
     }
     if (vis.error) $("tile-photos").textContent = tablesMissing(vis.error) ? "Needs the database upgrade" : "Could not load";
     else $("tile-photos").textContent = vis.data.length ? `${vis.data.length} to send` : "All photos sent";
+    if (window.NGRoutes) window.NGRoutes.weekTile().then((t) => ($("tile-routes").textContent = t));
   }
 
   // ---------- Today ----------
@@ -626,7 +640,11 @@
   async function renderToday() {
     const body = $("today-body");
     body.innerHTML = '<p class="muted">Loading...</p>';
-    const [fu, vis] = await Promise.all([fetchOpenFollowUps(), fetchDueVisits()]);
+    const [fu, vis, todayRoutes] = await Promise.all([
+      fetchOpenFollowUps(),
+      fetchDueVisits(),
+      window.NGRoutes ? window.NGRoutes.todayHtml() : "",
+    ]);
     if (state.screen !== "today") return;
     if (fu.error) {
       body.innerHTML = `<p class="error">Could not load follow-ups: ${esc(fu.error.message)}</p>`;
@@ -667,7 +685,7 @@
         </div>`;
     };
 
-    let html = "";
+    let html = todayRoutes || "";
     if (overdue.length) html += `<h3 class="section-title late-text">Overdue (${overdue.length})</h3>${overdue.map((f) => item(f, true)).join("")}`;
     if (dueToday.length) html += `<h3 class="section-title">Due today (${dueToday.length})</h3>${dueToday.map((f) => item(f, false)).join("")}`;
     if (byVendor.size) {
@@ -1525,6 +1543,12 @@
       await loadCustomers();
     }
   });
+
+  // Shared with routes.js (route planner and door knocking)
+  window.NG = {
+    sb, state, $, esc, toast, ymd, parseYmd, fmtDay, todayYmd, plural, customerName, tablesMissing,
+    getActiveAccount, getGraphToken, openDetail, loadCustomers, refreshScreen, STAGE_LABEL,
+  };
 
   // ---------- Start ----------
   if (!configured) {

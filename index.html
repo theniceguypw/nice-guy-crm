@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icons/icon-192.png" />
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
-  <link rel="stylesheet" href="styles.css?v=20261211" />
+  <link rel="stylesheet" href="styles.css?v=20261212" />
 </head>
 <body>
   <!-- Login screen -->
@@ -53,6 +53,14 @@
         <a class="tile orange" href="#photos">
           <span class="tile-title">Commercial photos</span>
           <span class="tile-sub" id="tile-photos">Loading...</span>
+        </a>
+        <a class="tile green" href="#routes">
+          <span class="tile-title">Routes</span>
+          <span class="tile-sub" id="tile-routes">Plan your week</span>
+        </a>
+        <a class="tile purple" href="#knock">
+          <span class="tile-title">Door knocking</span>
+          <span class="tile-sub">Map, gated areas, income</span>
         </a>
       </div>
 
@@ -99,6 +107,41 @@
           <h2 id="vendor-title">Vendor</h2>
         </div>
         <div id="vendor-body"></div>
+      </main>
+    </div>
+
+    <!-- Routes: the week's plans -->
+    <div id="routes-screen" class="screen hidden">
+      <main class="content">
+        <div class="screen-head">
+          <a class="btn ghost small" href="#">&lsaquo; Back</a>
+          <h2>Routes</h2>
+        </div>
+        <div id="routes-body"></div>
+      </main>
+    </div>
+
+    <!-- One route: map, stops, running time -->
+    <div id="route-screen" class="screen hidden">
+      <main class="content route-content">
+        <div class="screen-head">
+          <a class="btn ghost small" id="route-back" href="#routes">&lsaquo; Week</a>
+          <h2 id="route-title">Route</h2>
+          <span class="save-state muted small-text" id="route-saved"></span>
+        </div>
+        <div id="route-body"></div>
+      </main>
+      <div class="time-bar hidden" id="time-bar"></div>
+    </div>
+
+    <!-- Door knocking map -->
+    <div id="knock-screen" class="screen hidden">
+      <main class="content knock-content">
+        <div class="screen-head">
+          <a class="btn ghost small" href="#">&lsaquo; Back</a>
+          <h2>Door knocking</h2>
+        </div>
+        <div id="knock-body"></div>
       </main>
     </div>
   </section>
@@ -150,12 +193,18 @@
     <div class="dialog-body" id="schedule-body"></div>
   </dialog>
 
+  <!-- Route planner and door knocking popups -->
+  <dialog id="routes-dialog">
+    <div class="dialog-body" id="routes-dialog-body"></div>
+  </dialog>
+
   <div id="toast" class="toast" hidden></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.39.3/dist/umd/supabase.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.7.1/lib/msal-browser.min.js"></script>
-  <script src="config.js?v=20261211"></script>
-  <script src="app.js?v=20261211"></script>
+  <script src="config.js?v=20261212"></script>
+  <script src="app.js?v=20261212"></script>
+  <script src="routes.js?v=20261212"></script>
   <script>
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("sw.js");
