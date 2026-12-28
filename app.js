@@ -840,9 +840,9 @@
   }
 
   function photosEmail(vendor, loc, date) {
+    // Photo emails go only to the main contact; the copy list is for schedule emails.
     return mailtoLink({
       to: vendor.email,
-      cc: vendor.cc_email,
       subject: `Photos - ${loc.name} - ${fmtDay(date)}`,
       body:
         `Hi ${firstName(vendor.contact_name)},\n\n` +
@@ -925,7 +925,7 @@
 
     body.innerHTML = `
       <div class="vendor-info">
-        <div class="muted">${vendor.contact_name ? `Photos go to ${esc(vendor.contact_name)}` : "No contact yet"}${vendor.email ? ` · ${esc(vendor.email)}` : ""}${vendor.cc_email ? ` · cc ${esc(vendor.cc_email)}` : ""}</div>
+        <div class="muted">${vendor.contact_name ? `Photos go to ${esc(vendor.contact_name)}` : "No contact yet"}${vendor.email ? ` · ${esc(vendor.email)}` : ""}${vendor.cc_email ? ` · schedule cc ${esc(vendor.cc_email)}` : ""}</div>
         <button class="small" data-action="edit-vendor">Edit vendor</button>
       </div>
       ${noEmail ? '<p class="error small-text">Add an email in Edit vendor to turn on the email buttons.</p>' : ""}
@@ -1124,7 +1124,7 @@
         ${field("service", "Service on the calendar")}
       </div>
       ${field("email", "Their email", "email")}
-      ${field("cc_email", "Also send a copy to (optional)", "text", "Separate several with commas")}
+      ${field("cc_email", "Copy on schedule emails (optional)", "text", "Separate several with commas")}
       <h3 class="section-title">Locations (${f.locations.length})</h3>
       ${f.locations
         .map(
