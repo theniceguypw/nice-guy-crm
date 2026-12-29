@@ -155,6 +155,7 @@ Do this once, before the new version goes live.
 
 What the new parts do:
 
+- **Schedule quote or job** (on any customer): pick Quote or the service, the date, start time and how long. The subject fills in as "The Nice Guy - Customer Name - Quote" (or the service), and you can change it. Pick an Outlook category if you want one; the app remembers your pick for residential and commercial, quotes and jobs separately. **Review** shows everything once more, then **Create and send invite** puts it on your Outlook calendar at the customer's address and Outlook emails the customer the invite right away. With no email on the customer, it goes on your calendar only and nobody gets an invite. A note is added to the customer. It uses the same calendar permission you already approved, so nothing new to set up.
 - **Today:** follow-ups that are overdue or due today, from both Residential and Commercial. **Call** dials, **Done** checks it off, **Tomorrow** moves it a day (and moves the Outlook event when Outlook is connected on that device). Tap a name to open the customer.
 - **Import:** pick an Excel or CSV file, tick the sheets to bring in, and match each column to a field. Rows with no phone, email or address are skipped, and so are leads already in the CRM. Each lead gets a note saying which file and sheet it came from.
 - **Commercial photos:** one button per vendor, and **+ Add new vendor**. Inside a vendor:
