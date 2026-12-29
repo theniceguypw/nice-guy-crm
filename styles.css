@@ -503,3 +503,9 @@ label.block-btn { display: flex; width: 100%; padding: 12px 14px; margin-bottom:
   .crm-filter input { grid-column: 1 / -1; }
   .route-settings .check-row { margin-top: 0; }
 }
+
+/* Schedule email preview: the email itself is styled inline, so keep it on a white card */
+.email-preview { margin-top: 8px; }
+.email-preview-body { background: #fff; color: #1f2328; border: 1px solid var(--border); border-radius: 10px; padding: 10px; margin-top: 6px; overflow-x: auto; }
+.ok-text { color: var(--ok); }
+#schedule-email-dialog { width: min(820px, calc(100vw - 24px)); }

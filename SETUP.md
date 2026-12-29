@@ -159,7 +159,9 @@ What the new parts do:
 - **Import:** pick an Excel or CSV file, tick the sheets to bring in, and match each column to a field. Rows with no phone, email or address are skipped, and so are leads already in the CRM. Each lead gets a note saying which file and sheet it came from.
 - **Commercial photos:** one button per vendor, and **+ Add new vendor**. Inside a vendor:
   - **Set dates** picks each location's cleaning day for the month. Saving puts each day on your Outlook calendar as an orange all-day event.
-  - **Email schedule** opens an email to the vendor with the month's dates, ready for you to send.
+  - **Schedule email** lets you pick a From and To date (it starts on the month you're looking at) and shows the email: your greeting, one line, and a Monday to Sunday calendar with the property names on each cleaning day. No times. The greeting you type is remembered for next time.
+    - **Make Outlook draft** saves that email, calendar included, in your Outlook **Drafts** folder, addressed to the vendor's email with the copy list. Open Outlook, check it, and send it yourself. The app never sends it. The first time, Microsoft asks you once to let the CRM save email drafts (permission "Read and write access to your mail"); approve it, and the email screen comes back so you can tap the button again.
+    - **Plain email** opens your mail app with the same email as plain text, one line per day, if Outlook isn't connected on that device.
   - **Email photos** opens an email to the vendor for that location. Attach the Timestamp Camera photos and send it, then tap **Photos sent**.
 
 ---
@@ -194,6 +196,7 @@ Drive times come from a free routing service, with a traffic cushion on top. If 
 | "Outlook setup is not finished" | The Azure client ID is missing from `config.js`. |
 | Outlook sign-in page says "redirect URI mismatch" | The Redirect URI in Azure (Authentication) does not exactly match your GitHub Pages address. Fix it there, including the trailing `/`. |
 | Outlook error 403 | `Calendars.ReadWrite` was not added in step 2.3, or a work account needs admin consent. |
+| "Outlook could not save the draft" on Schedule email | In Azure, open your app, **API permissions**, **+ Add a permission**, **Microsoft Graph**, **Delegated permissions**, tick `Mail.ReadWrite`, and **Add permissions**. Then try again. Until then, **Plain email** still works. |
 | Changes to the app are not showing on your phone | Close the app fully and reopen it. If it still looks old, clear the site data in Safari settings, or delete and re-add the home-screen icon. |
 | Commercial photos says the tables aren't in the database | Run `supabase-upgrade-2026-12.sql` (Part 6), then reload the app. |
 | Routes says it needs the database upgrade | Run `supabase-upgrade-2026-12-routes.sql` (Part 7), then reload the app. |
