@@ -13,6 +13,8 @@
   const STAGE_LABEL = Object.fromEntries(STAGES);
   const SEGMENT_LABEL = { residential: "Residential", commercial: "Commercial" };
   const GRAPH_SCOPES = ["Calendars.ReadWrite"];
+  // Asked for only when making a schedule email draft. It saves drafts; nothing is ever sent by the app.
+  const MAIL_DRAFT_SCOPES = ["Mail.ReadWrite"];
   const OUTLOOK_COMMERCIAL_CATEGORY = "Orange category"; // commercial jobs show orange in Outlook
   const SIGNATURE = "Juan";
   const XLSX_URL = "https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js";
@@ -112,16 +114,16 @@
     return app.getActiveAccount() || app.getAllAccounts()[0] || null;
   }
 
-  async function getGraphToken() {
+  async function getGraphToken(scopes = GRAPH_SCOPES) {
     const app = await msalReady;
     const account = await getActiveAccount();
     if (!app || !account) throw new Error("Connect Outlook first (top right button).");
     try {
-      const r = await app.acquireTokenSilent({ scopes: GRAPH_SCOPES, account });
+      const r = await app.acquireTokenSilent({ scopes, account });
       return r.accessToken;
     } catch (err) {
       if (err instanceof msal.InteractionRequiredAuthError) {
-        await app.acquireTokenRedirect({ scopes: GRAPH_SCOPES, account });
+        await app.acquireTokenRedirect({ scopes, account });
       }
       throw err;
     }
@@ -851,19 +853,248 @@
     });
   }
 
-  function scheduleEmail(data) {
-    const { vendor, month, locById } = data;
-    const lines = month.map((v) => `${fmtDay(v.visit_date)} - ${locById[v.location_id]?.name ?? "Location"}`);
-    return mailtoLink({
-      to: vendor.email,
-      cc: vendor.cc_email,
-      subject: `${vendor.name} cleaning schedule - ${monthLabel(state.photoMonth)}`,
-      body:
-        `Hi ${firstName(vendor.contact_name)},\n\n` +
-        `Here is the cleaning schedule for ${monthLabel(state.photoMonth)}:\n\n` +
-        `${lines.join("\n")}\n\n` +
-        `Thanks,\n${SIGNATURE}`,
+  // ---------- Schedule email for a date range ----------
+  // Builds the email that tells the vendor which day each property gets cleaned:
+  // a short message and a plain Mon-Sun calendar with the property names. No times.
+  const fmtShort = (s) => parseYmd(s).toLocaleDateString([], { month: "short", day: "numeric" });
+  const fmtShortYear = (s) => parseYmd(s).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+  function addDays(s, n) {
+    const d = parseYmd(s);
+    d.setDate(d.getDate() + n);
+    return ymd(d);
+  }
+  function rangeLabel(from, to) {
+    const [ms, me] = monthRange(from.slice(0, 7));
+    if (from === ms && to === me) return monthLabel(from.slice(0, 7));
+    if (from.slice(0, 4) === to.slice(0, 4)) return `${fmtShort(from)} to ${fmtShortYear(to)}`;
+    return `${fmtShortYear(from)} to ${fmtShortYear(to)}`;
+  }
+  const greetingKey = (vendorId) => `ng-schedule-greeting-${vendorId}`;
+  const PENDING_KEY = "ng-schedule-email-pending";
+
+  // { "YYYY-MM-DD": ["Name", ...] } for the active locations cleaned in the range
+  async function loadScheduleDays(from, to) {
+    const { locations } = state.vendorData;
+    const active = locations.filter((l) => l.active);
+    if (!active.length) return {};
+    const byId = Object.fromEntries(active.map((l) => [l.id, l]));
+    const { data, error } = await sb
+      .from("location_visits")
+      .select("location_id,visit_date")
+      .in("location_id", active.map((l) => l.id))
+      .gte("visit_date", from)
+      .lte("visit_date", to)
+      .order("visit_date");
+    if (error) throw error;
+    const order = (id) => locations.findIndex((l) => l.id === id);
+    const days = {};
+    for (const v of data.slice().sort((a, b) => a.visit_date.localeCompare(b.visit_date) || order(a.location_id) - order(b.location_id))) {
+      (days[v.visit_date] ||= []).push(byId[v.location_id].name);
+    }
+    return days;
+  }
+
+  // Calendar as an HTML table with inline styles, so it looks the same in Outlook and in the preview.
+  function scheduleCalendarHtml(from, to, days) {
+    // Fixed pixel widths (attribute and style): Outlook on a computer ignores percent widths.
+    const cell = "border:1px solid #c8ccd0;padding:6px;vertical-align:top;width:100px;height:64px;font-family:Arial,Helvetica,sans-serif;font-size:13px;";
+    let d = parseYmd(from);
+    d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); // back to Monday
+    let day = ymd(d);
+    const last = parseYmd(to);
+    last.setDate(last.getDate() + ((7 - last.getDay()) % 7)); // on to Sunday
+    const lastDay = ymd(last);
+    const head = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+      .map((n) => `<th width="100" style="border:1px solid #c8ccd0;padding:6px;width:100px;background:#f2f3f5;font-family:Arial,Helvetica,sans-serif;font-size:13px;">${n}</th>`)
+      .join("");
+    const rows = [];
+    while (day <= lastDay) {
+      const cells = [];
+      for (let i = 0; i < 7; i++) {
+        if (day < from || day > to) {
+          cells.push(`<td width="100" style="${cell}">&nbsp;</td>`);
+        } else {
+          const num = day === from || day.endsWith("-01") ? fmtShort(day) : String(Number(day.slice(8)));
+          const names = (days[day] || []).map((n) => `<br><b>&bull; ${esc(n)}</b>`).join("");
+          cells.push(`<td width="100" style="${cell}"><span style="color:#5f6368;">${esc(num)}</span>${names}</td>`);
+        }
+        day = addDays(day, 1);
+      }
+      rows.push(`<tr>${cells.join("")}</tr>`);
+    }
+    return `<table width="700" style="border-collapse:collapse;width:700px;table-layout:fixed;" cellpadding="0" cellspacing="0"><tr>${head}</tr>${rows.join("")}</table>`;
+  }
+
+  function scheduleEmailParts(vendor, from, to, greeting, days) {
+    const label = rangeLabel(from, to);
+    const hello = greeting.trim() || `Hi ${firstName(vendor.contact_name)},`;
+    const intro = `Here is the cleaning schedule for ${label}:`;
+    const subject = `Cleaning Schedule - ${label} - The Nice Guy Washing Services`;
+    const html =
+      `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;">` +
+      `<p>${esc(hello)}</p><p>${esc(intro)}</p>` +
+      scheduleCalendarHtml(from, to, days) +
+      `<p><br>Thanks,<br>${esc(SIGNATURE)}</p></div>`;
+    const lines = Object.keys(days)
+      .filter((dt) => dt >= from && dt <= to && days[dt].length)
+      .sort()
+      .map((dt) => `${fmtDay(dt)}: ${days[dt].join(", ")}`);
+    const text = `${hello}\n\n${intro}\n\n${lines.join("\n")}\n\nThanks,\n${SIGNATURE}`;
+    return { subject, html, text };
+  }
+
+  const recipients = (s) =>
+    String(s || "")
+      .split(/[,;]\s*/)
+      .map((a) => a.trim())
+      .filter(Boolean)
+      .map((address) => ({ emailAddress: { address } }));
+
+  // Saves the email as a draft in Outlook. It does not send it.
+  async function createOutlookDraft({ to, cc, subject, html }) {
+    const token = await getGraphToken(MAIL_DRAFT_SCOPES);
+    const res = await fetch("https://graph.microsoft.com/v1.0/me/messages", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        subject,
+        body: { contentType: "HTML", content: html },
+        toRecipients: recipients(to),
+        ccRecipients: recipients(cc),
+      }),
     });
+    if (!res.ok) throw new Error(`Outlook returned ${res.status}: ${await res.text()}`);
+    return res.json();
+  }
+
+  let scheduleEmailForm = null; // { from, to, greeting, days }
+
+  async function openScheduleEmailDialog(prefill) {
+    const { vendor } = state.vendorData;
+    const [ms, me] = monthRange(state.photoMonth);
+    scheduleEmailForm = {
+      from: prefill?.from || ms,
+      to: prefill?.to || me,
+      greeting: prefill?.greeting ?? localStorage.getItem(greetingKey(vendor.id)) ?? `Hi ${firstName(vendor.contact_name)},`,
+      days: {},
+    };
+    $("schedule-email-body").innerHTML = `
+      <h2>${esc(vendor.name)} schedule email</h2>
+      <div class="row">
+        <label>From<input type="date" data-se="from" value="${esc(scheduleEmailForm.from)}" /></label>
+        <label>To<input type="date" data-se="to" value="${esc(scheduleEmailForm.to)}" /></label>
+      </div>
+      <label>Greeting<input type="text" data-se="greeting" value="${esc(scheduleEmailForm.greeting)}" /></label>
+      <p class="muted small-text">To ${esc(vendor.email || "")}${vendor.cc_email ? `, copy ${esc(vendor.cc_email)}` : ""}</p>
+      <div id="schedule-email-preview" class="email-preview"><p class="muted">Loading...</p></div>
+      <div id="schedule-email-result"></div>
+      <div class="dialog-actions">
+        <button class="ghost" data-action="cancel">Close</button>
+        <a class="btn" data-action="plain" href="#">Plain email</a>
+        <button class="primary" data-action="draft">Make Outlook draft</button>
+      </div>`;
+    if (!$("schedule-email-dialog").open) $("schedule-email-dialog").showModal();
+    await refreshScheduleEmailPreview();
+  }
+
+  async function refreshScheduleEmailPreview() {
+    const f = scheduleEmailForm;
+    const box = $("schedule-email-preview");
+    const plain = $("schedule-email-body").querySelector('[data-action="plain"]');
+    $("schedule-email-result").innerHTML = "";
+    f.days = {};
+    if (!f.from || !f.to || f.from > f.to) {
+      box.innerHTML = '<p class="error small-text">Pick a From date on or before the To date.</p>';
+      return;
+    }
+    if (parseYmd(f.to) - parseYmd(f.from) > 92 * 86400000) {
+      box.innerHTML = '<p class="error small-text">Pick a range of three months or less.</p>';
+      return;
+    }
+    const want = `${f.from}|${f.to}`;
+    try {
+      const days = await loadScheduleDays(f.from, f.to);
+      if (`${scheduleEmailForm.from}|${scheduleEmailForm.to}` !== want) return; // dates changed while loading
+      f.days = days;
+    } catch (err) {
+      box.innerHTML = `<p class="error small-text">Could not load the dates: ${esc(err.message)}</p>`;
+      return;
+    }
+    const { vendor } = state.vendorData;
+    const parts = scheduleEmailParts(vendor, f.from, f.to, f.greeting, f.days);
+    const count = Object.values(f.days).reduce((n, list) => n + list.length, 0);
+    box.innerHTML = `
+      <div class="small-text"><b>Subject:</b> ${esc(parts.subject)}</div>
+      ${count ? "" : '<p class="error small-text">No cleanings are set in these dates yet. Use Set dates first.</p>'}
+      <div class="email-preview-body">${parts.html}</div>`;
+    plain.href = mailtoLink({ to: vendor.email, cc: vendor.cc_email, subject: parts.subject, body: parts.text });
+  }
+
+  $("schedule-email-body").addEventListener("change", (e) => {
+    const key = e.target.dataset.se;
+    if (!key) return;
+    scheduleEmailForm[key] = e.target.value;
+    if (key === "greeting") localStorage.setItem(greetingKey(state.vendorData.vendor.id), e.target.value);
+    refreshScheduleEmailPreview();
+  });
+
+  $("schedule-email-body").addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-action]");
+    if (!btn) return;
+    const action = btn.dataset.action;
+    if (action === "cancel") return $("schedule-email-dialog").close();
+    if (action === "plain") {
+      const f = scheduleEmailForm;
+      if (!f.from || !f.to || f.from > f.to || !Object.keys(f.days).length) {
+        e.preventDefault();
+        toast("Pick dates that have cleanings first.");
+      }
+      return; // the link opens the mail app
+    }
+    if (action !== "draft") return;
+    const f = scheduleEmailForm;
+    const { vendor } = state.vendorData;
+    if (!Object.keys(f.days).length) return toast("Pick dates that have cleanings first.");
+    if (!(await getActiveAccount())) return toast("Connect Outlook first (top right button), or use Plain email.");
+    const parts = scheduleEmailParts(vendor, f.from, f.to, f.greeting, f.days);
+    btn.disabled = true;
+    btn.textContent = "Saving...";
+    // If Microsoft asks to approve drafts, the page leaves and comes back here. Remember the dialog.
+    sessionStorage.setItem(PENDING_KEY, JSON.stringify({ vendorId: vendor.id, from: f.from, to: f.to, greeting: f.greeting, at: Date.now() }));
+    try {
+      const draft = await createOutlookDraft({ to: vendor.email, cc: vendor.cc_email, subject: parts.subject, html: parts.html });
+      sessionStorage.removeItem(PENDING_KEY);
+      $("schedule-email-result").innerHTML = `
+        <p class="ok-text"><b>Saved in your Outlook Drafts.</b> Open it there, check it, and send it when you're ready.</p>
+        <div class="inline-actions">
+          <a class="btn small primary" href="ms-outlook://">Open Outlook app</a>
+          ${draft.webLink ? `<a class="btn small" href="${esc(draft.webLink)}" target="_blank" rel="noopener">Open in browser</a>` : ""}
+        </div>`;
+    } catch (err) {
+      if (err instanceof msal.InteractionRequiredAuthError) return; // going to Microsoft to approve
+      sessionStorage.removeItem(PENDING_KEY);
+      $("schedule-email-result").innerHTML = `<p class="error small-text">Outlook could not save the draft (${esc(err.message)}). Use Plain email instead.</p>`;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Make Outlook draft";
+    }
+  });
+
+  // Back from approving drafts with Microsoft: reopen the schedule email where it was.
+  function resumeScheduleEmail() {
+    const raw = sessionStorage.getItem(PENDING_KEY);
+    if (!raw) return;
+    let p;
+    try {
+      p = JSON.parse(raw);
+    } catch {
+      return sessionStorage.removeItem(PENDING_KEY);
+    }
+    if (!p.at || Date.now() - p.at > 15 * 60000) return sessionStorage.removeItem(PENDING_KEY);
+    if (p.vendorId !== state.vendorData?.vendor.id) return;
+    sessionStorage.removeItem(PENDING_KEY);
+    openScheduleEmailDialog(p);
+    toast("Outlook is ready. Tap Make Outlook draft again.");
   }
 
   async function renderVendor() {
@@ -940,7 +1171,7 @@
       </div>
       <div class="inline-actions">
         <button class="small primary" data-action="set-dates" ${activeLocs.length ? "" : "disabled"}>Set dates</button>
-        ${month.length && !noEmail ? `<a class="btn small" href="${esc(scheduleEmail(data))}">Email schedule</a>` : ""}
+        ${activeLocs.length && !noEmail ? `<button class="small" data-action="schedule-email">Schedule email</button>` : ""}
       </div>
       ${
         activeLocs.length
@@ -950,6 +1181,7 @@
           : '<p class="muted">No locations yet. Add them in Edit vendor.</p>'
       }
       <div style="margin-top:8px">${month.map(monthRow).join("")}</div>`;
+    resumeScheduleEmail();
   }
 
   $("vendor-body").addEventListener("click", async (e) => {
@@ -977,6 +1209,7 @@
     }
     if (action === "edit-vendor") return openVendorDialog(data);
     if (action === "set-dates") return openScheduleDialog();
+    if (action === "schedule-email") return openScheduleEmailDialog();
   });
 
   // ---------- Monthly dates ----------
