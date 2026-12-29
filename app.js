@@ -158,6 +158,30 @@
     if (!res.ok && res.status !== 404) throw new Error(`Outlook returned ${res.status}`);
   }
 
+  // Quote or job appointment. With an attendee, Outlook sends that person the invite as soon as it's created.
+  async function createOutlookAppointment({ subject, start, minutes, location, body, attendee, category }) {
+    const token = await getGraphToken();
+    const end = new Date(start.getTime() + minutes * 60 * 1000);
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const event = {
+      subject,
+      body: { contentType: "text", content: body || "" },
+      start: { dateTime: localIso(start), timeZone },
+      end: { dateTime: localIso(end), timeZone },
+      showAs: "busy",
+    };
+    if (location) event.location = { displayName: location };
+    if (attendee) event.attendees = [{ emailAddress: { address: attendee.email, name: attendee.name }, type: "required" }];
+    if (category) event.categories = [category];
+    const res = await fetch("https://graph.microsoft.com/v1.0/me/events", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(event),
+    });
+    if (!res.ok) throw new Error(`Outlook returned ${res.status}: ${await res.text()}`);
+    return res.json();
+  }
+
   // All-day event for a cleaning day, colored with the commercial category.
   async function createOutlookAllDayEvent({ subject, date, body }) {
     const token = await getGraphToken();
@@ -408,6 +432,7 @@
       </label>
 
       <div class="inline-actions">
+        <button class="small primary" data-action="book">Schedule quote or job</button>
         <button class="small" data-action="edit">Edit details</button>
         <button class="small danger" data-action="delete">Delete customer</button>
       </div>
@@ -467,6 +492,11 @@
     if (action === "edit") {
       $("detail-dialog").close();
       return openCustomerDialog(c);
+    }
+
+    if (action === "book") {
+      $("detail-dialog").close();
+      return openBookDialog(c);
     }
 
     if (action === "delete") {
@@ -542,6 +572,249 @@
       const { error } = await sb.from("follow_ups").delete().eq("id", btn.dataset.id);
       if (error) return toast("Delete failed: " + error.message);
       return openDetail(id);
+    }
+  });
+
+  // ---------- Schedule a quote or job (Outlook event + invite to the customer) ----------
+  const BOOK_TYPES = ["Quote", "Pressure Washing", "Soft Washing", "Window Cleaning", "Roof Cleaning"];
+  // His Outlook categories. The pick is remembered per customer type and quote/job.
+  const BOOK_CATEGORIES = ["Jobs", "Commercial", "Commercial sales", "Residential sales", "Office"];
+  const BOOK_LENGTHS = [[30, "30 min"], [60, "1 hour"], [90, "1.5 hours"], [120, "2 hours"], [180, "3 hours"], [240, "4 hours"], [300, "5 hours"], [360, "6 hours"], [480, "8 hours"]];
+  const EMAIL_OK = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/;
+  let bookForm = null;
+
+  const bookName = (c) => `${c.first_name || ""} ${c.last_name || ""}`.trim();
+  const bookSubject = (c, type) => `The Nice Guy - ${bookName(c)} - ${type}`;
+  const bookKind = (type) => (type === "Quote" ? "quote" : "job");
+  const bookCategoryKey = (segment, type) => `ng-book-category-${segment}-${bookKind(type)}`;
+  function bookDefaultCategory(segment, type) {
+    const saved = localStorage.getItem(bookCategoryKey(segment, type));
+    if (saved !== null) return saved;
+    if (segment === "commercial") return type === "Quote" ? "Commercial sales" : "Commercial";
+    return type === "Quote" ? "Residential sales" : "Jobs";
+  }
+  function bookLengthLabel(minutes) {
+    return (BOOK_LENGTHS.find(([m]) => m === minutes) || [0, `${minutes} min`])[1];
+  }
+  function bookWhen(f) {
+    return new Date(`${f.date}T${f.time}:00`);
+  }
+  function bookWhenText(f) {
+    const start = bookWhen(f);
+    const end = new Date(start.getTime() + f.minutes * 60000);
+    const day = start.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+    const t = (d) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    return `${day}, ${t(start)} to ${t(end)} (${bookLengthLabel(f.minutes)})`;
+  }
+
+  function openBookDialog(c) {
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    bookForm = {
+      customerId: c.id,
+      step: "form",
+      type: "Quote",
+      date: ymd(tomorrow),
+      time: "09:00",
+      minutes: 30,
+      subject: bookSubject(c, "Quote"),
+      subjectEdited: false,
+      category: bookDefaultCategory(c.segment, "Quote"),
+      note: "",
+    };
+    renderBook();
+    if (!$("book-dialog").open) $("book-dialog").showModal();
+  }
+
+  function bookCustomer() {
+    return state.customers.find((x) => x.id === bookForm?.customerId);
+  }
+
+  function renderBook() {
+    const c = bookCustomer();
+    const f = bookForm;
+    if (!c || !f) return $("book-dialog").close();
+    const email = (c.email || "").trim();
+    const emailOk = EMAIL_OK.test(email);
+    const address = (c.address || "").trim();
+    const body = $("book-body");
+
+    if (f.step === "form") {
+      body.innerHTML = `
+        <h2>Schedule for ${esc(bookName(c))}</h2>
+        <label>Quote or service
+          <select data-bk="type">${BOOK_TYPES.map((t) => `<option ${t === f.type ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
+        </label>
+        <div class="row">
+          <label>Date<input type="date" data-bk="date" value="${esc(f.date)}" /></label>
+          <label>Start time<input type="time" data-bk="time" value="${esc(f.time)}" /></label>
+        </div>
+        <label>How long
+          <select data-bk="minutes">${BOOK_LENGTHS.map(([m, l]) => `<option value="${m}" ${m === f.minutes ? "selected" : ""}>${l}</option>`).join("")}</select>
+        </label>
+        <label>Subject<input type="text" data-bk="subject" value="${esc(f.subject)}" /></label>
+        <label>Outlook category
+          <select data-bk="category">
+            <option value="" ${f.category === "" ? "selected" : ""}>None</option>
+            ${BOOK_CATEGORIES.map((k) => `<option ${k === f.category ? "selected" : ""}>${esc(k)}</option>`).join("")}
+          </select>
+        </label>
+        <label>Message for the customer (optional, they see it in the invite)
+          <textarea data-bk="note" rows="2">${esc(f.note)}</textarea>
+        </label>
+        <div class="kv small-text">
+          <div><b>Where</b> ${address ? esc(address) : '<span class="error">No address on file. The event will have no location.</span>'}</div>
+          <div><b>Invite</b> ${emailOk ? esc(email) : `<span class="error">${email ? "The email on file doesn't look right" : "No email on file"}, so no invite will go out. The event goes on your calendar only.</span>`}</div>
+        </div>
+        ${!emailOk || !address ? '<div class="inline-actions"><button class="small" data-action="edit-customer">Add email or address</button></div>' : ""}
+        <div id="book-error"></div>
+        <div class="dialog-actions">
+          <button class="ghost" data-action="cancel">Cancel</button>
+          <button class="primary" data-action="review">Review</button>
+        </div>`;
+      return;
+    }
+
+    if (f.step === "confirm") {
+      body.innerHTML = `
+        <h2>Check before it goes out</h2>
+        <div class="kv">
+          <div><b>Subject</b> ${esc(f.subject)}</div>
+          <div><b>When</b> ${esc(bookWhenText(f))}</div>
+          <div><b>Where</b> ${address ? esc(address) : "No location"}</div>
+          <div><b>Category</b> ${f.category ? esc(f.category) : "None"}</div>
+          <div><b>Invite</b> ${emailOk ? esc(email) : "None, calendar only"}</div>
+          ${f.note.trim() ? `<div><b>Message</b> ${esc(f.note.trim())}</div>` : ""}
+        </div>
+        <p class="${emailOk ? "orange-text" : "muted"} small-text">${
+          emailOk
+            ? `Tapping the button puts this on your Outlook calendar and emails the invite to ${esc(email)} right away.`
+            : "Tapping the button puts this on your Outlook calendar. Nobody gets an invite."
+        }</p>
+        <div id="book-error"></div>
+        <div class="dialog-actions">
+          <button class="ghost" data-action="back">Back</button>
+          <button class="primary" data-action="create">${emailOk ? "Create and send invite" : "Create event"}</button>
+        </div>`;
+      return;
+    }
+
+    // done
+    body.innerHTML = `
+      <h2>Scheduled</h2>
+      <p class="ok-text"><b>On your Outlook calendar.</b> ${f.invited ? `The invite went to ${esc(f.invited)}.` : "No invite was sent."}</p>
+      <p class="small-text">${esc(f.subject)}<br />${esc(bookWhenText(f))}</p>
+      ${f.noteSaved ? "" : '<p class="muted small-text">The CRM note about it could not be saved.</p>'}
+      <div class="dialog-actions">
+        ${f.webLink ? `<a class="btn" href="${esc(f.webLink)}" target="_blank" rel="noopener">Open in Outlook</a>` : ""}
+        <button class="primary" data-action="done">Done</button>
+      </div>`;
+  }
+
+  $("book-body").addEventListener("input", (e) => {
+    const key = e.target.dataset.bk;
+    if (!key || !bookForm) return;
+    if (key === "subject") {
+      bookForm.subject = e.target.value;
+      bookForm.subjectEdited = true;
+    } else if (key === "note") bookForm.note = e.target.value;
+  });
+
+  $("book-body").addEventListener("change", (e) => {
+    const key = e.target.dataset.bk;
+    if (!key || !bookForm) return;
+    const c = bookCustomer();
+    const f = bookForm;
+    if (key === "type") {
+      const wasQuote = f.type === "Quote";
+      f.type = e.target.value;
+      if (!f.subjectEdited) f.subject = bookSubject(c, f.type);
+      f.category = bookDefaultCategory(c.segment, f.type);
+      if (wasQuote && f.type !== "Quote" && f.minutes === 30) f.minutes = 120;
+      if (!wasQuote && f.type === "Quote") f.minutes = 30;
+      return renderBook();
+    }
+    if (key === "minutes") f.minutes = Number(e.target.value);
+    else if (key === "category") {
+      f.category = e.target.value;
+      localStorage.setItem(bookCategoryKey(c.segment, f.type), f.category);
+    } else if (key === "date" || key === "time") f[key] = e.target.value;
+  });
+
+  function bookError(msg) {
+    const box = $("book-error");
+    if (box) box.innerHTML = `<p class="error small-text">${esc(msg)}</p>`;
+  }
+
+  $("book-body").addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-action]");
+    if (!btn || !bookForm) return;
+    const action = btn.dataset.action;
+    const c = bookCustomer();
+    const f = bookForm;
+
+    if (action === "cancel") {
+      $("book-dialog").close();
+      return c ? openDetail(c.id) : undefined;
+    }
+    if (action === "edit-customer") {
+      $("book-dialog").close();
+      return openCustomerDialog(c);
+    }
+    if (action === "back") {
+      f.step = "form";
+      return renderBook();
+    }
+    if (action === "done") {
+      $("book-dialog").close();
+      return openDetail(c.id);
+    }
+    if (action === "review") {
+      f.subject = f.subject.trim();
+      if (!f.subject) return bookError("Add a subject.");
+      if (!f.date || !f.time) return bookError("Pick a date and a start time.");
+      if (isNaN(bookWhen(f))) return bookError("That date or time doesn't look right.");
+      if (bookWhen(f) < new Date()) return bookError("That time has already passed. Pick a later one.");
+      if (!(await getActiveAccount())) return bookError("Connect Outlook first (top right button).");
+      f.step = "confirm";
+      return renderBook();
+    }
+    if (action !== "create") return;
+
+    const email = (c.email || "").trim();
+    const invite = EMAIL_OK.test(email);
+    const address = (c.address || "").trim();
+    const name = bookName(c);
+    // Without an invite the event is only his, so his own customer details can go in it.
+    const body = invite
+      ? f.note.trim()
+      : [f.note.trim(), `Customer: ${name}\nPhone: ${c.phone || "-"}\nEmail: ${email || "-"}\nAddress: ${address || "-"}`].filter(Boolean).join("\n\n");
+    btn.disabled = true;
+    btn.textContent = "Creating...";
+    try {
+      const event = await createOutlookAppointment({
+        subject: f.subject,
+        start: bookWhen(f),
+        minutes: f.minutes,
+        location: address,
+        body,
+        attendee: invite ? { email, name } : null,
+        category: f.category,
+      });
+      f.webLink = event.webLink || "";
+      f.invited = invite ? email : "";
+      const { error } = await sb.from("notes").insert({
+        customer_id: c.id,
+        body: `Scheduled ${f.type}: ${bookWhenText(f)}. ${invite ? `Outlook invite sent to ${email}.` : "On Outlook, no invite sent."}`,
+      });
+      f.noteSaved = !error;
+      f.step = "done";
+      renderBook();
+    } catch (err) {
+      if (err instanceof msal.InteractionRequiredAuthError) return; // going to Microsoft to sign in again
+      btn.disabled = false;
+      btn.textContent = invite ? "Create and send invite" : "Create event";
+      bookError(`Outlook could not create the event (${err.message}). Nothing was sent.`);
     }
   });
 
