@@ -607,6 +607,23 @@
     return `${day}, ${t(start)} to ${t(end)} (${bookLengthLabel(f.minutes)})`;
   }
 
+  // Text for the customer, with the booking, for his phone's Messages app. He sends it himself.
+  function bookTextBody(c, f) {
+    const start = bookWhen(f);
+    const day = start.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+    const time = start.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const what = f.type === "Quote" ? "a quote" : f.type;
+    const where = (c.address || "").trim();
+    const first = (c.first_name || "").trim();
+    return `${first ? `Hi ${first}` : "Hi"}, this is ${SIGNATURE} with The Nice Guy Washing Services. You're booked for ${what} on ${day} at ${time}${where ? ` at ${where}` : ""}. See you then!`;
+  }
+  function smsLink(phone, body) {
+    let digits = String(phone || "").replace(/\D/g, "");
+    if (digits.length === 10) digits = "1" + digits;
+    if (digits.length < 7) return "";
+    return `sms:+${digits}?&body=${encodeURIComponent(body)}`;
+  }
+
   function openBookDialog(c) {
     const tomorrow = new Date();
     tomorrow.setDate(tomorrow.getDate() + 1);
@@ -664,7 +681,7 @@
         </label>
         <div class="kv small-text">
           <div><b>Where</b> ${address ? esc(address) : '<span class="error">No address on file. The event will have no location.</span>'}</div>
-          <div><b>Invite</b> ${emailOk ? esc(email) : `<span class="error">${email ? "The email on file doesn't look right" : "No email on file"}, so no invite will go out. The event goes on your calendar only.</span>`}</div>
+          <div><b>Invite</b> ${emailOk ? esc(email) : `<span class="error">${email ? "The email on file doesn't look right" : "No email on file"}, so no invite will go out. The event goes on your calendar only.</span>${c.phone ? " You can text them the details after you book." : ""}`}</div>
         </div>
         ${!emailOk || !address ? '<div class="inline-actions"><button class="small" data-action="edit-customer">Add email or address</button></div>' : ""}
         <div id="book-error"></div>
@@ -705,7 +722,13 @@
       <p class="ok-text"><b>On your Outlook calendar.</b> ${f.invited ? `The invite went to ${esc(f.invited)}.` : "No invite was sent."}</p>
       <p class="small-text">${esc(f.subject)}<br />${esc(bookWhenText(f))}</p>
       ${f.noteSaved ? "" : '<p class="muted small-text">The CRM note about it could not be saved.</p>'}
+      ${
+        smsLink(c.phone, "")
+          ? `<p class="muted small-text">Text customer opens your phone's Messages with the details filled in. Check it and send it yourself.</p>`
+          : '<p class="muted small-text">No phone number on file, so there\'s nothing to text.</p>'
+      }
       <div class="dialog-actions">
+        ${smsLink(c.phone, "") ? `<a class="btn" data-action="text" href="${esc(smsLink(c.phone, bookTextBody(c, f)))}">Text customer</a>` : ""}
         ${f.webLink ? `<a class="btn" href="${esc(f.webLink)}" target="_blank" rel="noopener">Open in Outlook</a>` : ""}
         <button class="primary" data-action="done">Done</button>
       </div>`;
