@@ -467,9 +467,97 @@
               </div>
             </div>`).join("") || '<p class="muted">No follow-ups yet.</p>'}
         </div>
+      </div>
+
+      <div class="detail-section">
+        <h3>Upcoming bookings</h3>
+        <div id="detail-bookings"><p class="muted small-text">Looking in Outlook...</p></div>
       </div>`;
 
     if (!$("detail-dialog").open) $("detail-dialog").showModal();
+    loadCustomerBookings(c);
+  }
+
+  // Outlook token without leaving the page. Opening a customer should never send you to Microsoft.
+  async function getGraphTokenQuiet() {
+    const app = await msalReady;
+    const account = await getActiveAccount();
+    if (!app || !account) return null;
+    try {
+      return (await app.acquireTokenSilent({ scopes: GRAPH_SCOPES, account })).accessToken;
+    } catch {
+      return null;
+    }
+  }
+
+  // Quotes and jobs on his Outlook calendar for this customer: subject has " - Name - ", or the customer is invited.
+  async function fetchCustomerBookings(c, token) {
+    const from = new Date(Date.now() - 60 * 60000);
+    const to = new Date(Date.now() + 180 * 86400000);
+    const name = `${c.first_name || ""} ${c.last_name || ""}`.trim().toLowerCase();
+    const email = (c.email || "").trim().toLowerCase();
+    let url =
+      "https://graph.microsoft.com/v1.0/me/calendarView" +
+      `?startDateTime=${encodeURIComponent(from.toISOString())}&endDateTime=${encodeURIComponent(to.toISOString())}` +
+      "&$select=subject,start,end,location,attendees,webLink,isCancelled&$orderby=start/dateTime&$top=200";
+    const found = [];
+    for (let page = 0; url && page < 10; page += 1) {
+      const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+      if (!res.ok) throw new Error(`Outlook returned ${res.status}`);
+      const data = await res.json();
+      for (const ev of data.value || []) {
+        if (ev.isCancelled) continue;
+        const subject = (ev.subject || "").toLowerCase();
+        const byName = name && subject.includes(` - ${name} - `);
+        const byEmail = email && (ev.attendees || []).some((a) => (a.emailAddress?.address || "").toLowerCase() === email);
+        if (byName || byEmail) found.push(ev);
+      }
+      url = data["@odata.nextLink"] || "";
+    }
+    return found;
+  }
+
+  // Graph gives times in UTC unless asked otherwise.
+  const graphTime = (t) => new Date(`${String(t?.dateTime || "").slice(0, 19)}Z`);
+
+  async function loadCustomerBookings(c) {
+    const box = () => (state.currentId === c.id ? $("detail-bookings") : null);
+    if (!box()) return;
+    const token = await getGraphTokenQuiet();
+    if (!box()) return;
+    if (!token) {
+      box().innerHTML = '<p class="muted small-text">Connect Outlook on this device to see bookings here.</p>';
+      return;
+    }
+    let events;
+    try {
+      events = await fetchCustomerBookings(c, token);
+    } catch (err) {
+      if (box()) box().innerHTML = `<p class="muted small-text">Couldn't load bookings from Outlook (${esc(err.message)}).</p>`;
+      return;
+    }
+    if (!box()) return;
+    if (!events.length) {
+      box().innerHTML = '<p class="muted small-text">No quotes or jobs on your calendar for the next 6 months.</p>';
+      return;
+    }
+    box().innerHTML = events
+      .map((ev) => {
+        const start = graphTime(ev.start);
+        const where = ev.location?.displayName || c.address || "";
+        const type = (ev.subject || "").split(" - ").pop().trim();
+        const text = smsLink(c.phone, bookingText(c, type, start, where));
+        return `
+          <div class="followup">
+            <span class="stamp">${esc(start.toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}${where ? ` · ${esc(where)}` : ""}</span>
+            <b>${esc(ev.subject || "")}</b>
+            <div class="actions">
+              ${text ? `<a class="btn small" data-action="text-booking" href="${esc(text)}">Text customer</a>` : ""}
+              ${ev.webLink ? `<a class="btn small ghost" href="${esc(ev.webLink)}" target="_blank" rel="noopener">Open in Outlook</a>` : ""}
+            </div>
+          </div>`;
+      })
+      .join("");
   }
 
   $("detail-body").addEventListener("change", async (e) => {
@@ -609,11 +697,13 @@
 
   // Text for the customer, with the booking, for his phone's Messages app. He sends it himself.
   function bookTextBody(c, f) {
-    const start = bookWhen(f);
+    return bookingText(c, f.type, bookWhen(f), c.address);
+  }
+  function bookingText(c, type, start, address) {
     const day = start.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
     const time = start.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    const what = f.type === "Quote" ? "a quote" : f.type;
-    const where = (c.address || "").trim();
+    const what = /quote/i.test(type) ? "a quote" : type;
+    const where = (address || "").trim();
     const first = (c.first_name || "").trim();
     return `${first ? `Hi ${first}` : "Hi"}, this is ${SIGNATURE} with The Nice Guy Washing Services. You're booked for ${what} on ${day} at ${time}${where ? ` at ${where}` : ""}. See you then!`;
   }
@@ -638,6 +728,7 @@
       subjectEdited: false,
       category: bookDefaultCategory(c.segment, "Quote"),
       note: "",
+      sendInvite: true,
     };
     renderBook();
     if (!$("book-dialog").open) $("book-dialog").showModal();
@@ -653,6 +744,7 @@
     if (!c || !f) return $("book-dialog").close();
     const email = (c.email || "").trim();
     const emailOk = EMAIL_OK.test(email);
+    const inviteOn = emailOk && f.sendInvite;
     const address = (c.address || "").trim();
     const body = $("book-body");
 
@@ -681,8 +773,9 @@
         </label>
         <div class="kv small-text">
           <div><b>Where</b> ${address ? esc(address) : '<span class="error">No address on file. The event will have no location.</span>'}</div>
-          <div><b>Invite</b> ${emailOk ? esc(email) : `<span class="error">${email ? "The email on file doesn't look right" : "No email on file"}, so no invite will go out. The event goes on your calendar only.</span>${c.phone ? " You can text them the details after you book." : ""}`}</div>
+          <div><b>Invite</b> ${emailOk ? (inviteOn ? esc(email) : `Off, so the event goes on your calendar only.${c.phone ? " You can text them the details after you book." : ""}`) : `<span class="error">${email ? "The email on file doesn't look right" : "No email on file"}, so no invite will go out. The event goes on your calendar only.</span>${c.phone ? " You can text them the details after you book." : ""}`}</div>
         </div>
+        ${emailOk ? `<label class="check-row" style="margin-top:10px"><input type="checkbox" data-bk="sendInvite" style="width:auto;margin:0 8px 0 0" ${f.sendInvite ? "checked" : ""} />Email the invite to ${esc(email)}</label>` : ""}
         ${!emailOk || !address ? '<div class="inline-actions"><button class="small" data-action="edit-customer">Add email or address</button></div>' : ""}
         <div id="book-error"></div>
         <div class="dialog-actions">
@@ -700,18 +793,18 @@
           <div><b>When</b> ${esc(bookWhenText(f))}</div>
           <div><b>Where</b> ${address ? esc(address) : "No location"}</div>
           <div><b>Category</b> ${f.category ? esc(f.category) : "None"}</div>
-          <div><b>Invite</b> ${emailOk ? esc(email) : "None, calendar only"}</div>
+          <div><b>Invite</b> ${inviteOn ? esc(email) : "None, calendar only"}</div>
           ${f.note.trim() ? `<div><b>Message</b> ${esc(f.note.trim())}</div>` : ""}
         </div>
-        <p class="${emailOk ? "orange-text" : "muted"} small-text">${
-          emailOk
+        <p class="${inviteOn ? "orange-text" : "muted"} small-text">${
+          inviteOn
             ? `Tapping the button puts this on your Outlook calendar and emails the invite to ${esc(email)} right away.`
             : "Tapping the button puts this on your Outlook calendar. Nobody gets an invite."
         }</p>
         <div id="book-error"></div>
         <div class="dialog-actions">
           <button class="ghost" data-action="back">Back</button>
-          <button class="primary" data-action="create">${emailOk ? "Create and send invite" : "Create event"}</button>
+          <button class="primary" data-action="create">${inviteOn ? "Create and send invite" : "Create event"}</button>
         </div>`;
       return;
     }
@@ -755,6 +848,10 @@
       f.category = bookDefaultCategory(c.segment, f.type);
       if (wasQuote && f.type !== "Quote" && f.minutes === 30) f.minutes = 120;
       if (!wasQuote && f.type === "Quote") f.minutes = 30;
+      return renderBook();
+    }
+    if (key === "sendInvite") {
+      f.sendInvite = e.target.checked;
       return renderBook();
     }
     if (key === "minutes") f.minutes = Number(e.target.value);
@@ -805,7 +902,7 @@
     if (action !== "create") return;
 
     const email = (c.email || "").trim();
-    const invite = EMAIL_OK.test(email);
+    const invite = EMAIL_OK.test(email) && f.sendInvite;
     const address = (c.address || "").trim();
     const name = bookName(c);
     // Without an invite the event is only his, so his own customer details can go in it.
@@ -938,10 +1035,11 @@
   async function renderToday() {
     const body = $("today-body");
     body.innerHTML = '<p class="muted">Loading...</p>';
-    const [fu, vis, todayRoutes] = await Promise.all([
+    const [fu, vis, todayRoutes, bookingsToday] = await Promise.all([
       fetchOpenFollowUps(),
       fetchDueVisits(),
       window.NGRoutes ? window.NGRoutes.todayHtml() : "",
+      todayBookingsHtml(),
     ]);
     if (state.screen !== "today") return;
     if (fu.error) {
@@ -983,7 +1081,7 @@
         </div>`;
     };
 
-    let html = todayRoutes || "";
+    let html = (todayRoutes || "") + bookingsToday;
     if (overdue.length) html += `<h3 class="section-title late-text">Overdue (${overdue.length})</h3>${overdue.map((f) => item(f, true)).join("")}`;
     if (dueToday.length) html += `<h3 class="section-title">Due today (${dueToday.length})</h3>${dueToday.map((f) => item(f, false)).join("")}`;
     if (byVendor.size) {
@@ -993,6 +1091,49 @@
       }
     }
     body.innerHTML = html || '<p class="muted center">Nothing due today.</p>';
+  }
+
+  // Today's quotes and jobs from Outlook: events whose subject starts with "The Nice Guy".
+  async function todayBookingsHtml() {
+    try {
+      const token = await getGraphTokenQuiet();
+      if (!token) return "";
+      const from = startOfDay(0);
+      const to = startOfDay(1);
+      const url =
+        "https://graph.microsoft.com/v1.0/me/calendarView" +
+        `?startDateTime=${encodeURIComponent(from.toISOString())}&endDateTime=${encodeURIComponent(to.toISOString())}` +
+        "&$select=subject,start,location,webLink,isCancelled&$orderby=start/dateTime&$top=100";
+      const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+      if (!res.ok) return "";
+      const events = ((await res.json()).value || []).filter((ev) => !ev.isCancelled && /^the nice guy\b/i.test(ev.subject || ""));
+      if (!events.length) return "";
+      const rows = events.map((ev) => {
+        const parts = (ev.subject || "").split(" - ").map((x) => x.trim());
+        const name = parts.length >= 3 ? parts.slice(1, -1).join(" - ") : "";
+        const type = parts.length >= 2 ? parts[parts.length - 1] : "";
+        const c = name ? state.customers.find((x) => `${x.first_name || ""} ${x.last_name || ""}`.trim().toLowerCase() === name.toLowerCase()) : null;
+        const start = graphTime(ev.start);
+        const where = ev.location?.displayName || c?.address || "";
+        const text = c ? smsLink(c.phone, bookingText(c, type, start, where)) : "";
+        return `
+          <div class="today-item">
+            <div class="today-main" ${c ? `data-open="${esc(c.id)}"` : ""}>
+              <b>${esc(name || ev.subject || "")}</b>
+              <span class="today-title">${esc(type)}${where ? ` · ${esc(where)}` : ""}</span>
+              <span class="stamp">${esc(start.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }))}</span>
+            </div>
+            <div class="actions">
+              ${text ? `<a class="btn small" href="${esc(text)}">Text customer</a>` : ""}
+              ${ev.webLink ? `<a class="btn small ghost" href="${esc(ev.webLink)}" target="_blank" rel="noopener">Open in Outlook</a>` : ""}
+            </div>
+          </div>`;
+      });
+      return `<h3 class="section-title">Quotes and jobs today (${events.length})</h3>${rows.join("")}`;
+    } catch (err) {
+      console.warn("Could not load today's bookings", err);
+      return "";
+    }
   }
 
   async function moveFollowUpToTomorrow(f) {

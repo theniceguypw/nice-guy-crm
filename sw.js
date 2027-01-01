@@ -1,7 +1,7 @@
 // Keeps the app shell available offline. Data always comes from the network
 // (Supabase and Microsoft), so the app never shows stale customer records.
-const CACHE = "nice-guy-crm-v8";
-const SHELL = ["./", "index.html", "styles.css?v=20270101", "app.js?v=20270101", "routes.js?v=20270101", "config.js?v=20270101", "manifest.json", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
+const CACHE = "nice-guy-crm-v9";
+const SHELL = ["./", "index.html", "styles.css?v=20270101b", "app.js?v=20270101b", "routes.js?v=20270101b", "config.js?v=20270101b", "manifest.json", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));
